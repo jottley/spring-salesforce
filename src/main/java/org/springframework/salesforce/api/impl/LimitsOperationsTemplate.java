@@ -14,7 +14,6 @@
 package org.springframework.salesforce.api.impl;
 
 import java.util.concurrent.atomic.AtomicReference;
-
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
