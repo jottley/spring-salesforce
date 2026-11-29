@@ -134,7 +134,7 @@ If you only need the API, `new SalesforceCanvasConnectionFactory(signedRequest, 
 - **Spring Security.** Salesforce sends no CSRF token and shows the page in an iframe, so turn CSRF off for the Canvas URL only, and replace `X-Frame-Options: DENY` on that path with a `frame-ancestors` policy naming Salesforce's domains (`https://*.salesforce.com`, `https://*.force.com`, `https://*.visualforce.com`, `https://*.salesforce-setup.com`).
 - **Unknown properties are fine.** The records ignore what they do not declare, so new properties from Salesforce do not break reading.
 
-The [quickstart](https://github.com/jottley/spring-salesforce-quickstart) has a working Canvas page, with the Connected App, Lightning and Visualforce setup. It needs 3.0.1 or later.
+The [quickstart](https://github.com/jottley/spring-salesforce-quickstart) has a working Canvas page, with the Connected App, Lightning and Visualforce setup. It needs 3.1.0 or later.
 
 ## Checking against a real org
 `src/test/java/org/springframework/salesforce/live/LiveSalesforceCheck.java` is a manual check that exercises the library against a Salesforce org. It is not part of `mvn test` and skips itself without credentials. It reads by default; writes need `SF_ENABLE_WRITES=true` and only run against a sandbox, scratch org or Developer Edition org.

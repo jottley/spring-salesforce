@@ -1,6 +1,6 @@
 # Release notes
 
-## Version 3.0.1 (in development)
+## Version 3.1.0
 
 **New: Salesforce Canvas support.** Verify the signed request Salesforce posts to a Canvas app and read what it carries. Nothing changes for existing code.
 
