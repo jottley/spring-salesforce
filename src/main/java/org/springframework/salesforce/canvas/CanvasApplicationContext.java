@@ -45,7 +45,21 @@ public record CanvasApplicationContext(
     String samlInitiationMethod,
     boolean isInstalledPersonalApp) {
 
-  /** Copies the options list, using an empty one when null. */
+  /**
+   * Copies the options list, using an empty one when null.
+   *
+   * @param applicationId the ID of the canvas app
+   * @param authType the authentication type of the canvas app
+   * @param canvasUrl the URL of the canvas app
+   * @param developerName the developer (API) name of the canvas app
+   * @param name the name of the canvas app
+   * @param namespace the namespace prefix of the canvas app
+   * @param options the options set on the canvas app; copied, and empty when null
+   * @param referenceId the reference ID of the canvas app
+   * @param version the version of the canvas app
+   * @param samlInitiationMethod how SAML single sign-on is initiated
+   * @param isInstalledPersonalApp whether the canvas app is installed as a personal app
+   */
   public CanvasApplicationContext {
     options = (options == null) ? List.of() : List.copyOf(options);
   }

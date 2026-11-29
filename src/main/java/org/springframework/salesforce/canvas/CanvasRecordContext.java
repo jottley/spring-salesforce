@@ -43,6 +43,10 @@ public record CanvasRecordContext(
   /**
    * Copies the fields map, using an empty one when null. {@link Map#copyOf} is not used because it
    * rejects null values, and a record field that is empty in Salesforce arrives as JSON null.
+   *
+   * @param Id the ID of the record
+   * @param attributes the attributes of the record
+   * @param fields every property of the record that is not declared; copied, and empty when null
    */
   public CanvasRecordContext {
     fields = (fields == null) ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(fields));

@@ -53,7 +53,19 @@ public record CanvasEnvironmentContext(
     Version version,
     @JsonProperty("record") CanvasRecordContext recordContext,
     Map<String, Object> parameters) {
-  /** Copies the parameters map, using an empty one when null. */
+  /**
+   * Copies the parameters map, using an empty one when null.
+   *
+   * @param displayLocation where the canvas app is shown
+   * @param locationUrl the URL of the page that shows the canvas app
+   * @param sublocation the part of the display location the canvas app is in
+   * @param referer the referring URL
+   * @param uiTheme the UI theme of the page
+   * @param dimensions the size of the canvas app
+   * @param version the Salesforce release the org is on
+   * @param recordContext the record the canvas app is shown on
+   * @param parameters the parameters passed to the canvas app; copied, and empty when null
+   */
   public CanvasEnvironmentContext {
     parameters =
         (parameters == null)
