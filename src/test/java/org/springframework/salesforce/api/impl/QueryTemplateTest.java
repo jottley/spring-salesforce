@@ -15,8 +15,11 @@ package org.springframework.salesforce.api.impl;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.springframework.http.HttpMethod.GET;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.headerDoesNotExist;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -266,5 +269,190 @@ public class QueryTemplateTest extends AbstractSalesforceTest {
     String nextRecordsUrl = result.getNextRecordsUrl();
     assertEquals("/services/data/v68.0/query/01gD0000002HU6KIAW-2000", nextRecordsUrl);
     salesforce.queryOperations().nextPage(nextRecordsUrl);
+  }
+
+  private static final String QUERY_OPTIONS = "Sforce-Query-Options";
+
+  private static final String SIMPLE_SOQL = "SELECT Id FROM Account";
+
+  private String queryUrl(String resource) {
+    return "https://na7.salesforce.com/services/data/"
+        + salesforce.apiOperations().getVersion()
+        + resource
+        + "?q=SELECT%20Id%20FROM%20Account";
+  }
+
+  @Test
+  public void batchSizeIsSentInTheQueryOptionsHeader() {
+    mockServer
+        .expect(requestTo(queryUrl("/query")))
+        .andExpect(method(GET))
+        .andExpect(header(QUERY_OPTIONS, "batchSize=500"))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+
+    QueryResult result = salesforce.queryOperations().query(SIMPLE_SOQL, 500);
+
+    assertEquals(12, result.getRecords().size());
+    mockServer.verify();
+  }
+
+  @Test
+  public void batchSizeWithDeletedItemsUsesQueryAllAndTheHeader() {
+    mockServer
+        .expect(requestTo(queryUrl("/queryAll")))
+        .andExpect(method(GET))
+        .andExpect(header(QUERY_OPTIONS, "batchSize=1000"))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+
+    salesforce.queryOperations().query(SIMPLE_SOQL, true, 1000);
+
+    mockServer.verify();
+  }
+
+  @Test
+  public void batchSizeWithoutDeletedItemsUsesTheQueryResource() {
+    mockServer
+        .expect(requestTo(queryUrl("/query")))
+        .andExpect(header(QUERY_OPTIONS, "batchSize=200"))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+
+    salesforce.queryOperations().query(SIMPLE_SOQL, false, 200);
+
+    mockServer.verify();
+  }
+
+  @Test
+  public void theLimitsOfTheBatchSizeRangeAreAccepted() {
+    for (int batchSize : new int[] {200, 2000}) {
+      mockServer.reset();
+      mockServer
+          .expect(requestTo(queryUrl("/query")))
+          .andExpect(header(QUERY_OPTIONS, "batchSize=" + batchSize))
+          .andRespond(
+              withStatus(HttpStatus.OK)
+                  .body(loadResource("query-simple.json"))
+                  .headers(responseHeaders));
+
+      salesforce.queryOperations().query(SIMPLE_SOQL, batchSize);
+
+      mockServer.verify();
+    }
+  }
+
+  @Test
+  public void aBatchSizeOutsideTheRangeIsRejectedBeforeAnyRequest() {
+    // No expectation is set up, so a request would fail the test with an AssertionError.
+    for (int batchSize : new int[] {199, 2001, 0, -1, -2, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
+      IllegalArgumentException e =
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> salesforce.queryOperations().query(SIMPLE_SOQL, batchSize));
+      assertTrue(e.getMessage(), e.getMessage().contains("200") && e.getMessage().contains("2000"));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> salesforce.queryOperations().query(SIMPLE_SOQL, true, batchSize));
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> salesforce.queryOperations().query(SIMPLE_SOQL, false, batchSize));
+    }
+    mockServer.verify();
+  }
+
+  @Test
+  public void queryWithoutABatchSizeSendsNoQueryOptionsHeader() {
+    mockServer
+        .expect(requestTo(queryUrl("/query")))
+        .andExpect(headerDoesNotExist(QUERY_OPTIONS))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+    mockServer
+        .expect(requestTo(queryUrl("/queryAll")))
+        .andExpect(headerDoesNotExist(QUERY_OPTIONS))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+
+    salesforce.queryOperations().query(SIMPLE_SOQL);
+    salesforce.queryOperations().query(SIMPLE_SOQL, true);
+
+    mockServer.verify();
+  }
+
+  @Test
+  public void nextPageSendsNoQueryOptionsHeader() {
+    mockServer
+        .expect(
+            requestTo(
+                "https://na7.salesforce.com/services/data/"
+                    + salesforce.apiOperations().getVersion()
+                    + "/query/01gD0000002HU6KIAW-2000"))
+        .andExpect(headerDoesNotExist(QUERY_OPTIONS))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+
+    salesforce.queryOperations().nextPage("01gD0000002HU6KIAW-2000");
+
+    mockServer.verify();
+  }
+
+  @Test
+  public void nextPageWithABatchSizeSendsTheHeaderForAPathAndAToken() {
+    mockServer
+        .expect(
+            requestTo(
+                "https://na7.salesforce.com/services/data/v68.0/query/01gD0000002HU6KIAW-2000"))
+        .andExpect(method(GET))
+        .andExpect(header(QUERY_OPTIONS, "batchSize=500"))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+    mockServer
+        .expect(
+            requestTo(
+                "https://na7.salesforce.com/services/data/v68.0/query/01gD0000002HU6KIAW-2000"))
+        .andExpect(header(QUERY_OPTIONS, "batchSize=500"))
+        .andRespond(
+            withStatus(HttpStatus.OK)
+                .body(loadResource("query-simple.json"))
+                .headers(responseHeaders));
+
+    salesforce
+        .queryOperations()
+        .nextPage("/services/data/v68.0/query/01gD0000002HU6KIAW-2000", 500);
+    salesforce.queryOperations().nextPage("01gD0000002HU6KIAW-2000", 500);
+
+    mockServer.verify();
+  }
+
+  @Test
+  public void nextPageWithABatchSizeOutsideTheRangeIsRejectedBeforeAnyRequest() {
+    for (int bad : new int[] {199, 2001, 0, -1}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> salesforce.queryOperations().nextPage("01gD0000002HU6KIAW-2000", bad));
+    }
+    mockServer.verify();
+  }
+
+  @Test
+  public void nextPageWithABatchSizeStillRejectsABadLocator() {
+    assertThrows(
+        IllegalArgumentException.class, () -> salesforce.queryOperations().nextPage("..", 500));
+    mockServer.verify();
   }
 }

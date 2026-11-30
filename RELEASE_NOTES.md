@@ -1,5 +1,23 @@
 # Release notes
 
+## Next release (in development)
+
+**New: set the query batch size.** `QueryOperations` has new overloads that control how many records Salesforce returns per page, by sending the `Sforce-Query-Options: batchSize=<n>` header:
+
+- `query(String query, int batchSize)`
+- `query(String query, boolean includeDeletedItems, int batchSize)`
+- `nextPage(String urlOrToken, int batchSize)`, to ask for a batch size on later pages (see below)
+
+The batch size must be from 200 to 2000 (Salesforce's own minimum and maximum). A value outside that range throws `IllegalArgumentException` before any request is made. Child records count toward the batch size, and Salesforce may adjust it to maximize performance, so it is a request, not a guarantee.
+
+- Existing calls are unchanged: `query(String)` and `query(String, boolean)` send no header, so Salesforce's default (2000) applies.
+- `query(query, true, batchSize)` uses Salesforce's `queryAll` resource, which accepts the batch size too.
+- **Later pages.** Salesforce does not carry the batch size over from the first request, so pass it again: `nextPage(nextRecordsUrl, batchSize)` asks for that size on the page (same 200 to 2000 range).
+- `nextPage(String)` and the template's `queryAll(...)` methods (which page through every result) take no batch size and send none, so Salesforce's default applies to those pages.
+- Code that implements `QueryOperations` itself must add the three new methods.
+
+---
+
 ## Version 3.1.0
 
 **New: Salesforce Canvas support.** Verify the signed request Salesforce posts to a Canvas app and read what it carries. Nothing changes for existing code.
