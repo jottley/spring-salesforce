@@ -51,6 +51,7 @@ import org.springframework.salesforce.api.InvalidSalesforceApiVersionException;
 import org.springframework.salesforce.api.LimitResult;
 import org.springframework.salesforce.api.LimitsResults;
 import org.springframework.salesforce.api.PickListEntry;
+import org.springframework.salesforce.api.QueryOperations;
 import org.springframework.salesforce.api.QueryResult;
 import org.springframework.salesforce.api.RecordTypeInfo;
 import org.springframework.salesforce.api.Relationship;
@@ -100,7 +101,8 @@ import org.springframework.web.client.RestTemplate;
  *       override that.
  *   <li>{@code SF_APEX_PATH} (optional): an Apex REST path such as {@code /MyService/} to GET.
  *   <li>{@code SF_PAGING_OBJECT} (optional): an sObject with more than 2000 rows, to exercise
- *       paging (defaults to ObjectPermissions, then common objects).
+ *       paging (defaults to ObjectPermissions, then common objects). The query batch size check
+ *       uses the same object, or the first one with more than 200 rows.
  * </ul>
  *
  * Tokens, secrets and the org's host name are never printed; the report masks them.
@@ -570,6 +572,107 @@ public class LiveSalesforceCheck {
               "no candidate object has between 2001 and 50000 rows ("
                   + String.join("; ", notes)
                   + "); set SF_PAGING_OBJECT to test paging");
+        });
+    core(
+        "query batch size outside 200 to 2000 is rejected before any request",
+        () -> {
+          QueryOperations queries = api.queryOperations();
+          for (int batchSize : new int[] {-1, 0, 199, 2001}) {
+            try {
+              queries.query("SELECT Id FROM Account", batchSize);
+            } catch (IllegalArgumentException expected) {
+              continue;
+            }
+            throw new AssertionError("batch size " + batchSize + " was not rejected");
+          }
+          return "-1, 0, 199 and 2001 were rejected";
+        });
+    core(
+        "query with a batch size returns pages of that size",
+        () -> {
+          Map.Entry<String, Integer> found = objectWithMoreThan(200);
+          if (found == null) {
+            throw new Skip(
+                "no candidate object has more than 200 rows; set SF_PAGING_OBJECT to test batch"
+                    + " sizes");
+          }
+          String object = found.getKey();
+          int count = found.getValue();
+          String soql = "SELECT Id FROM " + object;
+          List<String> sizes = new ArrayList<>();
+          List<String> adjusted = new ArrayList<>();
+          for (int batchSize : new int[] {200, 500, 2000}) {
+            if (batchSize != 200 && count <= batchSize) {
+              continue; // a page of this size would just hold every row
+            }
+            QueryResult page = api.queryOperations().query(soql, batchSize);
+            int expected = Math.min(batchSize, count);
+            int actual = page.getRecords().size();
+            // Salesforce may use a smaller batch than asked for, but never a larger one. A page
+            // larger than requested means the header was ignored.
+            assertTrue(
+                "asked for " + batchSize + " rows but the first page held " + actual,
+                actual <= batchSize);
+            if (actual != expected) {
+              adjusted.add(batchSize + " -> " + actual);
+            }
+            if (actual < count) {
+              assertTrue(
+                  "batch size " + batchSize + " left rows but there is no nextRecordsUrl",
+                  page.getNextRecordsUrl() != null && !page.getNextRecordsUrl().isEmpty());
+            }
+            sizes.add(batchSize + " -> " + actual);
+          }
+          if (!adjusted.isEmpty()) {
+            throw new Warn(
+                object
+                    + " ("
+                    + count
+                    + " rows): Salesforce used a smaller first page than asked for ("
+                    + String.join(", ", adjusted)
+                    + "); that is allowed, but check it is not the header being ignored");
+          }
+          return object
+              + " ("
+              + count
+              + " rows), first page size by batch size: "
+              + String.join(", ", sizes);
+        });
+    core(
+        "query with a batch size on the queryAll resource, and the page after it keeps the size",
+        () -> {
+          Map.Entry<String, Integer> found = objectWithMoreThan(200);
+          if (found == null) {
+            throw new Skip(
+                "no candidate object has more than 200 rows; set SF_PAGING_OBJECT to test batch"
+                    + " sizes");
+          }
+          String soql = "SELECT Id FROM " + found.getKey();
+          QueryResult first = api.queryOperations().query(soql, true, 200);
+          assertTrue(
+              "queryAll resource first page held " + first.getRecords().size() + ", asked for 200",
+              first.getRecords().size() <= 200 && !first.getRecords().isEmpty());
+          assertTrue(
+              "no nextRecordsUrl after a 200-row page of more than 200 rows",
+              first.getNextRecordsUrl() != null && !first.getNextRecordsUrl().isEmpty());
+          // nextPage with the same batch size, so the later page must not be larger
+          QueryResult second = api.queryOperations().nextPage(first.getNextRecordsUrl(), 200);
+          assertTrue("the second page was empty", !second.getRecords().isEmpty());
+          assertTrue(
+              "nextPage(url, 200) returned "
+                  + second.getRecords().size()
+                  + " rows after a 200-row batch size",
+              second.getRecords().size() <= 200);
+          // nextPage(String) sends no batch size: this shows Salesforce's default for the same page
+          QueryResult plain = api.queryOperations().nextPage(first.getNextRecordsUrl());
+          return found.getKey()
+              + ": queryAll resource first page "
+              + first.getRecords().size()
+              + " rows (asked for 200); nextPage(url, 200) kept it: "
+              + second.getRecords().size()
+              + " rows; nextPage(String), with no batch size, held "
+              + plain.getRecords().size()
+              + " rows";
         });
     core(
         "search",
@@ -1318,6 +1421,32 @@ public class LiveSalesforceCheck {
     if (value == null || "null".equals(value)) {
       throw new Skip(message);
     }
+  }
+
+  /**
+   * Finds an sObject with more than {@code minimum} rows that the user can query, by {@code
+   * SF_PAGING_OBJECT} if set, otherwise the first of a list of common objects. Returns null when
+   * none qualifies.
+   */
+  private Map.Entry<String, Integer> objectWithMoreThan(int minimum) {
+    String named = env("SF_PAGING_OBJECT");
+    List<String> candidates =
+        named != null
+            ? List.of(named)
+            : List.of("ObjectPermissions", "Account", "Contact", "Lead", "Opportunity", "Case");
+    for (String candidate : candidates) {
+      try {
+        int count = api.queryOperations().query("SELECT COUNT() FROM " + candidate).getTotalSize();
+        if (count > minimum) {
+          return Map.entry(candidate, count);
+        }
+      } catch (ApiException e) {
+        if (named != null) {
+          throw e; // the user named it, so a failure is a real failure
+        }
+      }
+    }
+    return null;
   }
 
   private JsonNode rawGet(String path) throws Exception {

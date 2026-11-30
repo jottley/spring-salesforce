@@ -95,6 +95,7 @@ Requests use API version `v68.0` by default (`ApiOperations.DEFAULT_API_VERSION`
  - Execute a SOSL search and retrieve the results (with paging or all)
  - Run a SOQL query and retrieve the results (with paging or all)
    - query results can optionally include deleted records
+   - the batch size (200 to 2000 records per page) can optionally be set, on the first and on later pages
  - Retrieve user profile
  - List the limits of an org
  - Check the current API limit and usage

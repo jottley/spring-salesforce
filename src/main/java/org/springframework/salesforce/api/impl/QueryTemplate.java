@@ -17,6 +17,10 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
 import org.springframework.salesforce.api.QueryOperations;
 import org.springframework.salesforce.api.QueryResult;
 import org.springframework.salesforce.api.ResultItem;
@@ -26,11 +30,26 @@ import org.springframework.web.client.RestTemplate;
 /**
  * Default implementation of {@link QueryOperations} for SOQL queries.
  *
+ * <p>Methods that accept a batch size use this parameter to control the number of records returned
+ * per page. batchSize is a numeric value that specifies the number of records returned for a query
+ * request. Child objects count toward the number of records for the batch size. For example, in
+ * relationship queries, multiple child objects are returned per parent row returned.
+ *
+ * <p>The default is 2,000; the minimum is 200, and the maximum is 2,000. There is no guarantee that
+ * the requested batch size is the actual batch size. Salesforce makes changes as necessary to
+ * maximize performance.
+ *
  * @author Umut Utkan
  * @author Jared Ottley
  */
 public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
     implements QueryOperations {
+
+  /** The header used to specify query options for Salesforce requests. */
+  private static final String SFORCE_QUERY_OPTIONS_HEADER = "Sforce-Query-Options";
+
+  /** The query options for batch size. */
+  private static final String QUERY_OPTIONS_BATCH_SIZE = "batchSize=";
 
   /** The shared rest template used for requests. */
   private final RestTemplate restTemplate;
@@ -58,6 +77,20 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
   }
 
   /**
+   * Runs a SOQL query with the specified batch size, excluding deleted and archived records.
+   *
+   * @param query the SOQL query
+   * @param batchSize the number of records to return per page, from 200 to 2000; Salesforce may
+   *     adjust it
+   * @return the first page of results
+   * @throws IllegalArgumentException if the batch size is not between 200 and 2000
+   */
+  @Override
+  public QueryResult query(String query, int batchSize) {
+    return query(query, false, batchSize);
+  }
+
+  /**
    * Runs a SOQL query, optionally including deleted and archived records.
    *
    * @param query the SOQL query
@@ -66,18 +99,51 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
    */
   @Override
   public QueryResult query(String query, boolean includeDeletedItems) {
+    // No batch size: send no header, so Salesforce picks the size.
+    return executeQuery(query, includeDeletedItems, new HttpHeaders());
+  }
+
+  /**
+   * Runs a SOQL query, optionally including deleted and archived records.
+   *
+   * @param query the SOQL query
+   * @param includeDeletedItems {@code true} to use the {@code queryAll} resource
+   * @param batchSize the number of records to return per page, from 200 to 2000; Salesforce may
+   *     adjust it
+   * @return the first page of results
+   * @throws IllegalArgumentException if the batch size is not between 200 and 2000
+   */
+  @Override
+  public QueryResult query(String query, boolean includeDeletedItems, int batchSize) {
+    // Validates every value, so no int, -1 included, is treated as "no batch size".
+    return executeQuery(query, includeDeletedItems, queryOptionsHeaders(batchSize));
+  }
+
+  /**
+   * Sends the query request.
+   *
+   * @param query the SOQL query
+   * @param includeDeletedItems {@code true} to use the {@code queryAll} resource
+   * @param headers the headers to send; empty when no query options are set
+   * @return the first page of results
+   */
+  private QueryResult executeQuery(String query, boolean includeDeletedItems, HttpHeaders headers) {
     String queryType = includeDeletedItems ? "/queryAll" : "/query";
     requireAuthorization();
     URI uri = queryUri(api.getBaseUrl() + "/" + getVersion() + queryType, "q", query);
 
-    return restTemplate.getForObject(uri, QueryResult.class);
+    ResponseEntity<QueryResult> response =
+        restTemplate.exchange(uri, HttpMethod.GET, new HttpEntity<>(headers), QueryResult.class);
+    return response.getBody();
   }
 
   /**
    * Fetches the next page of a query result.
    *
    * <p>A value containing {@code /} is treated as a path (the {@code nextRecordsUrl}) on the same
-   * host as the API base URL; anything else is treated as a query locator.
+   * host as the API base URL; anything else is treated as a query locator. No batch size is sent
+   * with this request, so Salesforce's default applies to the page. Use {@link #nextPage(String,
+   * int)} to set the batch size.
    *
    * @param pathOrToken the {@code nextRecordsUrl} or the query locator
    * @return the next page of results
@@ -85,8 +151,36 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
    */
   @Override
   public QueryResult nextPage(String pathOrToken) {
+    return fetchPage(pathOrToken, new HttpHeaders());
+  }
+
+  /**
+   * Fetches the next page of a query result with the specified batch size.
+   *
+   * @param pathOrToken the {@code nextRecordsUrl} or the query locator
+   * @param batchSize the number of records to return per page, from 200 to 2000; Salesforce may
+   *     adjust it
+   * @return the next page of results
+   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}, or the
+   *     batch size is not between 200 and 2000
+   */
+  @Override
+  public QueryResult nextPage(String pathOrToken, int batchSize) {
+    return fetchPage(pathOrToken, queryOptionsHeaders(batchSize));
+  }
+
+  /**
+   * Sends the request for a page of an existing query.
+   *
+   * @param pathOrToken the {@code nextRecordsUrl} or the query locator
+   * @param headers the headers to send; empty when no query options are set
+   * @return the page
+   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}
+   */
+  private QueryResult fetchPage(String pathOrToken, HttpHeaders headers) {
     requireAuthorization();
     requirePathSegment("query locator", pathOrToken);
+    HttpEntity<Void> entity = new HttpEntity<>(headers);
     if (pathOrToken.contains("/")) {
       // Take the host from getBaseUrl() so it matches the one the first page was fetched from.
       // getInstanceUrl() can be null (the template then falls back to its default host), which
@@ -96,11 +190,22 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
       // carries the bearer token.
       URI base = URI.create(api.getBaseUrl());
       String path = pathOrToken.startsWith("/") ? pathOrToken : "/" + pathOrToken;
-      return restTemplate.getForObject(
-          base.getScheme() + "://" + base.getRawAuthority() + path, QueryResult.class);
+      return restTemplate
+          .exchange(
+              base.getScheme() + "://" + base.getRawAuthority() + path,
+              HttpMethod.GET,
+              entity,
+              QueryResult.class)
+          .getBody();
     } else {
-      return restTemplate.getForObject(
-          api.getBaseUrl() + "/" + getVersion() + "/query/{token}", QueryResult.class, pathOrToken);
+      return restTemplate
+          .exchange(
+              api.getBaseUrl() + "/" + getVersion() + "/query/{token}",
+              HttpMethod.GET,
+              entity,
+              QueryResult.class,
+              pathOrToken)
+          .getBody();
     }
   }
 
@@ -122,7 +227,9 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
    * including deleted and archived records. USUAL WARNINGS ABOUT RESULT SET SIZE APPLY.
    *
    * <p>Later pages are fetched from the {@code nextRecordsUrl} that Salesforce returns with each
-   * page.
+   * page. This method takes no batch size and sends none, so Salesforce's default applies to every
+   * page. To set a batch size on the {@code queryAll} resource, use {@link #query(String, boolean,
+   * int)}.
    *
    * @param query the SOQL query
    * @param includeDeletedItems {@code true} to use the {@code queryAll} resource, {@code false} to
@@ -149,5 +256,22 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
       }
     }
     return results;
+  }
+
+  /**
+   * Builds the HTTP header for a query request with the specified batch size.
+   *
+   * @param batchSize the number of records to return per page, must be between 200 and 2000
+   * @return the HTTP headers containing the query options
+   * @throws IllegalArgumentException if the batch size is not within the valid range
+   */
+  private HttpHeaders queryOptionsHeaders(int batchSize) {
+    if (batchSize < 200 || batchSize > 2000) {
+      throw new IllegalArgumentException("Batch size must be between 200 and 2000");
+    }
+
+    HttpHeaders headers = new HttpHeaders();
+    headers.add(SFORCE_QUERY_OPTIONS_HEADER, QUERY_OPTIONS_BATCH_SIZE + batchSize);
+    return headers;
   }
 }
