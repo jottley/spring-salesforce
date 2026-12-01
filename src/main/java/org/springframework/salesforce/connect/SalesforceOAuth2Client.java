@@ -13,13 +13,25 @@
  */
 package org.springframework.salesforce.connect;
 
+import java.net.URI;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.salesforce.dpop.DPoPBinding;
+import org.springframework.salesforce.dpop.DPoPException;
+import org.springframework.salesforce.dpop.DPoPNonceProvider;
+import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.DPoPProofFactory;
+import org.springframework.salesforce.dpop.InMemoryDPoPNonceStore;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
 /**
@@ -32,6 +44,15 @@ import org.springframework.web.client.RestTemplate;
  * @author Jared Ottley
  */
 public class SalesforceOAuth2Client {
+
+  /** Name of the request header that carries the DPoP proof. */
+  private static final String DPOP_HEADER = "DPoP";
+
+  /** Name of the response header that carries a DPoP nonce. */
+  private static final String NONCE_HEADER = "DPoP-Nonce";
+
+  /** The token type of a DPoP-bound token. */
+  private static final String DPOP_TOKEN_TYPE = "DPoP";
 
   /** The connected app consumer key. */
   private final String clientId;
@@ -63,6 +84,16 @@ public class SalesforceOAuth2Client {
    */
   private final RestTemplate restTemplate;
 
+  /** Remembers the DPoP nonces Salesforce issued, per origin and key. */
+  private final DPoPNonceStore nonceStore;
+
+  /** Builds the DPoP proofs for token requests. */
+  private final DPoPProofFactory proofFactory = new DPoPProofFactory();
+
+  /** Nonce lookups currently running, by key thumbprint, so concurrent callers share one. */
+  private final ConcurrentMap<String, CompletableFuture<String>> nonceLookups =
+      new ConcurrentHashMap<>();
+
   /**
    * Creates a client for the given endpoints.
    *
@@ -74,6 +105,27 @@ public class SalesforceOAuth2Client {
    */
   public SalesforceOAuth2Client(
       String clientId, String clientSecret, String authorizeUrl, String accessTokenUrl) {
+    this(clientId, clientSecret, authorizeUrl, accessTokenUrl, new InMemoryDPoPNonceStore());
+  }
+
+  /**
+   * Creates a client for the given endpoints that keeps DPoP nonces in the given store, for example
+   * one shared between application instances. Without DPoP the store is never used.
+   *
+   * @param clientId the connected app consumer key
+   * @param clientSecret the connected app consumer secret; {@code null} or blank for a public
+   *     client, in which case no secret is sent with the authorization-code and refresh requests
+   * @param authorizeUrl the OAuth2 authorization endpoint URL
+   * @param accessTokenUrl the OAuth2 token endpoint URL
+   * @param nonceStore where DPoP nonces are remembered
+   */
+  public SalesforceOAuth2Client(
+      String clientId,
+      String clientSecret,
+      String authorizeUrl,
+      String accessTokenUrl,
+      DPoPNonceStore nonceStore) {
+    this.nonceStore = nonceStore;
     this.clientId = clientId;
     this.clientSecret = clientSecret;
     this.authorizeUrl = authorizeUrl;
@@ -279,6 +331,39 @@ public class SalesforceOAuth2Client {
    * @throws IllegalStateException if the response has no body
    */
   public AccessGrant clientCredentialsAccess(String scope) {
+    return postForToken(clientCredentialsParameters(scope));
+  }
+
+  /**
+   * Obtain a DPoP-bound access token using the OAuth 2.0 client credentials flow (RFC 9449).
+   *
+   * <p>The same rules as {@link #clientCredentialsAccess(String)} apply, and the app must be set up
+   * to require DPoP. A proof signed with the binding is sent; if Salesforce answers {@code 400
+   * use_dpop_nonce}, the request is repeated once with the nonce from the {@code DPoP-Nonce}
+   * header. Use the same binding for every later request made with the returned token. The binding
+   * is not stored here; keep it as long as you keep the token.
+   *
+   * @param scope optional space-separated scopes; null uses the scopes configured on the app
+   * @param binding the key the token is bound to
+   * @return the token response, whose token type is {@code DPoP}
+   * @throws IllegalArgumentException if the binding is null
+   * @throws DPoPException if the response is not a DPoP-bound token, which would otherwise end up
+   *     used as a Bearer token
+   * @throws org.springframework.web.client.RestClientException if the token endpoint returns an
+   *     error status other than the one nonce challenge, or the request fails
+   * @throws IllegalStateException if the response has no body
+   */
+  public AccessGrant clientCredentialsAccess(String scope, DPoPBinding binding) {
+    return postForToken(clientCredentialsParameters(scope), binding);
+  }
+
+  /**
+   * Builds the form parameters of a client credentials request.
+   *
+   * @param scope optional space-separated scopes; null uses the scopes configured on the app
+   * @return the form parameters
+   */
+  private MultiValueMap<String, String> clientCredentialsParameters(String scope) {
     MultiValueMap<String, String> parameters = new LinkedMultiValueMap<>();
     parameters.add("grant_type", "client_credentials");
     parameters.add("client_id", clientId);
@@ -286,8 +371,7 @@ public class SalesforceOAuth2Client {
     if (scope != null) {
       parameters.add("scope", scope);
     }
-
-    return postForToken(parameters);
+    return parameters;
   }
 
   /**
@@ -346,7 +430,76 @@ public class SalesforceOAuth2Client {
     ResponseEntity<AccessGrant> response =
         restTemplate.exchange(accessTokenUrl, HttpMethod.POST, request, AccessGrant.class);
 
-    AccessGrant accessGrant = response.getBody();
+    return accept(response.getBody());
+  }
+
+  /**
+   * Posts the form parameters to the token endpoint with a DPoP proof and records the returned
+   * instance URL, if any. If Salesforce answers with a nonce challenge the request is repeated
+   * once, with a new proof that carries the nonce.
+   *
+   * @param parameters the form parameters for the token request
+   * @param binding the key to sign the proof with
+   * @return the token response
+   * @throws IllegalArgumentException if the binding is null
+   * @throws DPoPException if the token is not DPoP-bound
+   * @throws org.springframework.web.client.RestClientException if the token endpoint returns an
+   *     error status other than the one nonce challenge, or the request fails
+   * @throws IllegalStateException if the response has no body
+   */
+  protected AccessGrant postForToken(
+      MultiValueMap<String, String> parameters, DPoPBinding binding) {
+    if (binding == null) {
+      throw new IllegalArgumentException("A DPoP binding is required");
+    }
+    URI uri = URI.create(accessTokenUrl);
+    String origin = DPoPNonceStore.originOf(uri);
+    String thumbprint = binding.thumbprint();
+    boolean retried = false;
+    while (true) {
+      HttpHeaders headers = new HttpHeaders();
+      headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+      headers.set(
+          DPOP_HEADER,
+          proofFactory.create(binding, "POST", uri, nonceStore.get(origin, thumbprint), null));
+      try {
+        ResponseEntity<AccessGrant> response =
+            restTemplate.exchange(
+                accessTokenUrl,
+                HttpMethod.POST,
+                new HttpEntity<>(parameters, headers),
+                AccessGrant.class);
+        rememberNonce(origin, thumbprint, response.getHeaders());
+        AccessGrant grant = response.getBody();
+        if (grant != null && !DPOP_TOKEN_TYPE.equalsIgnoreCase(grant.getTokenType())) {
+          throw new DPoPException(
+              "A DPoP proof was sent but the token response has token_type "
+                  + grant.getTokenType()
+                  + ", not DPoP. Check that the app requires DPoP; the token was not accepted.");
+        }
+        return accept(grant);
+      } catch (HttpClientErrorException e) {
+        String nonce =
+            e.getResponseHeaders() == null ? null : e.getResponseHeaders().getFirst(NONCE_HEADER);
+        if (nonce != null && !nonce.isBlank()) {
+          nonceStore.put(origin, thumbprint, nonce);
+        }
+        if (retried || !isNonceChallenge(e, nonce)) {
+          throw e;
+        }
+        retried = true;
+      }
+    }
+  }
+
+  /**
+   * Checks a token response body and records its instance URL.
+   *
+   * @param accessGrant the parsed token response
+   * @return the same grant
+   * @throws IllegalStateException if the response has no body
+   */
+  private AccessGrant accept(AccessGrant accessGrant) {
     if (accessGrant == null) {
       throw new IllegalStateException("Token response body is null");
     }
@@ -356,6 +509,144 @@ public class SalesforceOAuth2Client {
     }
 
     return accessGrant;
+  }
+
+  /**
+   * Stores the nonce a response carried, if any.
+   *
+   * @param origin the origin that sent the response
+   * @param thumbprint the thumbprint of the key the request was signed with
+   * @param headers the response headers
+   */
+  private void rememberNonce(String origin, String thumbprint, HttpHeaders headers) {
+    String nonce = headers.getFirst(NONCE_HEADER);
+    if (nonce != null && !nonce.isBlank()) {
+      nonceStore.put(origin, thumbprint, nonce);
+    }
+  }
+
+  /**
+   * Tells whether an error response is Salesforce asking for a nonce: a {@code 400} with error
+   * {@code use_dpop_nonce} and a nonce to use.
+   *
+   * @param e the error response
+   * @param nonce the nonce header value, or {@code null} if there was none
+   * @return {@code true} if the request should be repeated with that nonce
+   */
+  private static boolean isNonceChallenge(HttpClientErrorException e, String nonce) {
+    return nonce != null
+        && !nonce.isBlank()
+        && e.getStatusCode().value() == 400
+        && e.getResponseBodyAsString().contains("use_dpop_nonce");
+  }
+
+  /**
+   * Returns a nonce provider backed by this client's token endpoint and nonce store, for signing
+   * DPoP requests to the REST API. Salesforce issues nonces only from the token endpoint, so a
+   * refresh sends a request with a proof that carries no nonce and reads the nonce from the {@code
+   * 400 use_dpop_nonce} answer; no token is issued. The probe is a client credentials request,
+   * which is the case that has been verified; whether other grants work as a probe is untested.
+   * Concurrent refreshes for one key share a single request.
+   *
+   * @return the nonce provider
+   */
+  public DPoPNonceProvider dpopNonceProvider() {
+    return new TokenEndpointNonceProvider();
+  }
+
+  /** Gets nonces from this client's token endpoint. */
+  private final class TokenEndpointNonceProvider implements DPoPNonceProvider {
+
+    /** Creates the provider. */
+    private TokenEndpointNonceProvider() {}
+
+    /** {@inheritDoc} */
+    @Override
+    public String current(URI uri, DPoPBinding binding) {
+      String thumbprint = binding.thumbprint();
+      String origin = DPoPNonceStore.originOf(uri);
+      String nonce = nonceStore.get(origin, thumbprint);
+      if (nonce == null) {
+        // The nonce from the token endpoint is also accepted by the REST API of the same org
+        nonce = nonceStore.get(DPoPNonceStore.originOf(URI.create(accessTokenUrl)), thumbprint);
+      }
+      return nonce;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public String refresh(URI uri, DPoPBinding binding) {
+      String thumbprint = binding.thumbprint();
+      CompletableFuture<String> mine = new CompletableFuture<>();
+      CompletableFuture<String> running = nonceLookups.putIfAbsent(thumbprint, mine);
+      String nonce;
+      if (running != null) {
+        nonce = await(running);
+      } else {
+        try {
+          nonce = probe(binding);
+          mine.complete(nonce);
+        } catch (RuntimeException e) {
+          mine.completeExceptionally(e);
+          throw e;
+        } finally {
+          nonceLookups.remove(thumbprint, mine);
+        }
+      }
+      nonceStore.put(DPoPNonceStore.originOf(uri), thumbprint, nonce);
+      return nonce;
+    }
+
+    /**
+     * Waits for a lookup that another thread is running.
+     *
+     * @param running the lookup
+     * @return its nonce
+     */
+    private String await(CompletableFuture<String> running) {
+      try {
+        return running.join();
+      } catch (CompletionException e) {
+        if (e.getCause() instanceof RuntimeException cause) {
+          throw cause;
+        }
+        throw new IllegalStateException("Could not obtain a DPoP nonce", e.getCause());
+      }
+    }
+
+    /**
+     * Sends a client credentials request whose proof has no nonce and reads the nonce from the
+     * challenge.
+     *
+     * @param binding the key to sign with
+     * @return the nonce
+     * @throws IllegalStateException if the endpoint did not answer with a nonce challenge
+     */
+    private String probe(DPoPBinding binding) {
+      URI tokenUri = URI.create(accessTokenUrl);
+      HttpHeaders headers = new HttpHeaders();
+      headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+      headers.set(DPOP_HEADER, proofFactory.create(binding, "POST", tokenUri, null, null));
+      MultiValueMap<String, String> parameters = new LinkedMultiValueMap<>();
+      parameters.add("grant_type", "client_credentials");
+      parameters.add("client_id", clientId);
+      addClientSecret(parameters);
+      try {
+        restTemplate.exchange(
+            accessTokenUrl, HttpMethod.POST, new HttpEntity<>(parameters, headers), String.class);
+      } catch (HttpClientErrorException e) {
+        String nonce =
+            e.getResponseHeaders() == null ? null : e.getResponseHeaders().getFirst(NONCE_HEADER);
+        if (nonce != null && !nonce.isBlank()) {
+          nonceStore.put(DPoPNonceStore.originOf(tokenUri), binding.thumbprint(), nonce);
+          return nonce;
+        }
+        throw new IllegalStateException(
+            "The token endpoint answered " + e.getStatusCode().value() + " without a DPoP nonce");
+      }
+      throw new IllegalStateException(
+          "The token endpoint did not ask for a DPoP nonce; it answered the probe with a success");
+    }
   }
 
   /**
