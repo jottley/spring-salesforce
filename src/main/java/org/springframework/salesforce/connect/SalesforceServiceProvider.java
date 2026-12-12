@@ -15,6 +15,7 @@ package org.springframework.salesforce.connect;
 
 import org.springframework.salesforce.api.Salesforce;
 import org.springframework.salesforce.api.impl.SalesforceTemplate;
+import org.springframework.salesforce.dpop.DPoPBinding;
 
 /**
  * Service provider that holds the {@link SalesforceOAuth2Client} for a Salesforce org and creates
@@ -133,5 +134,20 @@ public class SalesforceServiceProvider {
     }
 
     return template;
+  }
+
+  /**
+   * Creates an API binding for a DPoP-bound access token. Nonces come from this provider's OAuth2
+   * client, which must be the one that issued the token.
+   *
+   * @param accessToken the DPoP-bound access token
+   * @param instanceUrl the instance URL, a My Domain URL
+   * @param binding the key the token is bound to
+   * @return a new {@link Salesforce} instance that signs every request with DPoP
+   * @throws IllegalArgumentException if the token or binding is missing
+   */
+  public Salesforce getApi(String accessToken, String instanceUrl, DPoPBinding binding) {
+    return new SalesforceTemplate(
+        accessToken, instanceUrl, binding, oAuth2Client.dpopNonceProvider());
   }
 }

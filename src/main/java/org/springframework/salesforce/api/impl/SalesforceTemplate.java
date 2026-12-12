@@ -39,6 +39,9 @@ import org.springframework.salesforce.api.Salesforce;
 import org.springframework.salesforce.api.SearchOperations;
 import org.springframework.salesforce.api.UserOperations;
 import org.springframework.salesforce.api.impl.json.SalesforceModule;
+import org.springframework.salesforce.dpop.DPoPBinding;
+import org.springframework.salesforce.dpop.DPoPClientHttpRequestInterceptor;
+import org.springframework.salesforce.dpop.DPoPNonceProvider;
 import org.springframework.web.client.RestTemplate;
 
 /**
@@ -46,8 +49,8 @@ import org.springframework.web.client.RestTemplate;
  * that can be performed on Salesforce.
  *
  * <p>It builds one {@link RestTemplate} shared by every operations object, with a bearer token
- * interceptor when an access token is given. The instance URL and gateway URL are mutable and the
- * template is not documented as thread safe.
+ * interceptor (or a DPoP one, see the DPoP constructor) when an access token is given. The instance
+ * URL and gateway URL are mutable and the template is not documented as thread safe.
  *
  * @author Umut Utkan
  * @author Jared Ottley
@@ -71,6 +74,12 @@ public class SalesforceTemplate implements Salesforce {
 
   /** The OAuth2 access token sent as a bearer token, or {@code null} if none. */
   private final String accessToken;
+
+  /** The key the access token is bound to, or {@code null} when it is a plain bearer token. */
+  private final DPoPBinding dpopBinding;
+
+  /** Supplies DPoP nonces, or {@code null} when {@link #dpopBinding} is {@code null}. */
+  private final DPoPNonceProvider dpopNonces;
 
   /**
    * Jackson mapper with the {@code SalesforceModule} registered, shared by the converter and the
@@ -114,6 +123,8 @@ public class SalesforceTemplate implements Salesforce {
   /** Creates a template without an access token. */
   public SalesforceTemplate() {
     this.accessToken = null;
+    this.dpopBinding = null;
+    this.dpopNonces = null;
     initializeRestTemplate();
     initialize();
   }
@@ -125,6 +136,8 @@ public class SalesforceTemplate implements Salesforce {
    */
   public SalesforceTemplate(String accessToken) {
     this.accessToken = accessToken;
+    this.dpopBinding = null;
+    this.dpopNonces = null;
     initializeRestTemplate();
     initialize();
   }
@@ -138,6 +151,33 @@ public class SalesforceTemplate implements Salesforce {
   public SalesforceTemplate(String accessToken, String instanceUrl) {
     this.accessToken = accessToken;
     this.instanceUrl = instanceUrl;
+    this.dpopBinding = null;
+    this.dpopNonces = null;
+    initializeRestTemplate();
+    initialize();
+  }
+
+  /**
+   * Creates a template for a DPoP-bound access token (RFC 9449). Every request is sent with {@code
+   * Authorization: DPoP <token>} and a new proof signed with the binding; a Bearer header is never
+   * sent. See {@link DPoPClientHttpRequestInterceptor} for how nonces are handled.
+   *
+   * @param accessToken the DPoP-bound access token
+   * @param instanceUrl the instance URL, which must be a My Domain URL for DPoP
+   * @param binding the key the token is bound to
+   * @param nonces the source of DPoP nonces
+   * @throws IllegalArgumentException if the token, binding or nonce provider is missing
+   */
+  public SalesforceTemplate(
+      String accessToken, String instanceUrl, DPoPBinding binding, DPoPNonceProvider nonces) {
+    if (accessToken == null || accessToken.isBlank() || binding == null || nonces == null) {
+      throw new IllegalArgumentException(
+          "An access token, a DPoP binding and a nonce provider are required");
+    }
+    this.accessToken = accessToken;
+    this.instanceUrl = instanceUrl;
+    this.dpopBinding = binding;
+    this.dpopNonces = nonces;
     initializeRestTemplate();
     initialize();
   }
@@ -161,14 +201,20 @@ public class SalesforceTemplate implements Salesforce {
     // Set error handler
     restTemplate.setErrorHandler(new SalesforceErrorHandler());
 
-    // Add OAuth2 bearer token interceptor if access token is present
+    // Add the DPoP interceptor, or the OAuth2 bearer token interceptor, if an access token is
+    // present. With a binding, a bearer header must never be sent.
     if (accessToken != null && !accessToken.isEmpty()) {
       List<ClientHttpRequestInterceptor> interceptors = new ArrayList<>();
-      interceptors.add(
-          (request, body, execution) -> {
-            request.getHeaders().setBearerAuth(accessToken);
-            return execution.execute(request, body);
-          });
+      if (dpopBinding != null) {
+        interceptors.add(
+            new DPoPClientHttpRequestInterceptor(accessToken, dpopBinding, dpopNonces));
+      } else {
+        interceptors.add(
+            (request, body, execution) -> {
+              request.getHeaders().setBearerAuth(accessToken);
+              return execution.execute(request, body);
+            });
+      }
       restTemplate.setInterceptors(interceptors);
     }
   }
