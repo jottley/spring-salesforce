@@ -1,6 +1,6 @@
 # M1 plan: DPoP core + client credentials in the native client
 
-Status: in progress on the `dpop` branch. Steps 1 to 3 of "Order of work" are committed; steps 4 to 6 are not started. Based on `DPOP_HANDOFF.md` and `spike/FINDINGS.md` (finding numbers below, "F1" to "F11", refer to the design-consequences list there).
+Status: in progress on the `dpop` branch. Steps 1 to 4 of "Order of work" are committed; steps 5 and 6 are not started. Based on `DPOP_HANDOFF.md` and `spike/FINDINGS.md` (finding numbers below, "F1" to "F11", refer to the design-consequences list there).
 
 ## Scope
 
@@ -58,7 +58,7 @@ Apache header on every new file; `mvn spotless:apply`; Javadoc with `doclint=all
 1. `DPoPBinding`, `DPoPProofFactory` and tests. (done)
 2. `DPoPNonceStore`, `InMemoryDPoPNonceStore`, `DPoPNonceProvider` and tests. (done)
 3. `SalesforceOAuth2Client` DPoP token path and tests. (done)
-4. `DPoPClientHttpRequestInterceptor`, `SalesforceTemplate` and `SalesforceServiceProvider` wiring and tests. (not started)
+4. `DPoPClientHttpRequestInterceptor`, `SalesforceTemplate` and `SalesforceServiceProvider` wiring and tests. (done, except that `SalesforceServiceProvider.getApi(..., binding)` and the parallel-call concurrency test have no test yet)
 5. Live-check path, README, CLAUDE.md. (not started)
 6. Quickstart (separate repo, after a snapshot is available): add a DPoP client-credentials example. (not started)
 
