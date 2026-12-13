@@ -163,7 +163,7 @@ export SF_CLIENT_SECRET=...
 mvn -Dtest=LiveSalesforceCheck -Djacoco.skip=true -DfailIfNoSpecifiedTests=false test
 ```
 
-See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`, `SF_DPOP`). `SF_DPOP=true` adds read-only DPoP checks with client credentials; the app must require DPoP.
+See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`, `SF_DPOP`). `SF_DPOP=true` runs only read-only DPoP checks with client credentials instead of the Bearer checks (an app that requires DPoP refuses Bearer requests).
 
 ## Releasing
 

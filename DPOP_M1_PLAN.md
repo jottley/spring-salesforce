@@ -1,6 +1,6 @@
 # M1 plan: DPoP core + client credentials in the native client
 
-Status: in progress on the `dpop` branch. Steps 1 to 5 of "Order of work" are committed; step 6 is not started. The live DPoP check is written but has not been run against an org. Based on `DPOP_HANDOFF.md` and `spike/FINDINGS.md` (finding numbers below, "F1" to "F11", refer to the design-consequences list there).
+Status: in progress on the `dpop` branch. Steps 1 to 5 of "Order of work" are committed; step 6 is not started. The live DPoP check has been run against an org and passes (4 checks). Based on `DPOP_HANDOFF.md` and `spike/FINDINGS.md` (finding numbers below, "F1" to "F11", refer to the design-consequences list there).
 
 ## Scope
 
@@ -59,12 +59,12 @@ Apache header on every new file; `mvn spotless:apply`; Javadoc with `doclint=all
 2. `DPoPNonceStore`, `InMemoryDPoPNonceStore`, `DPoPNonceProvider` and tests. (done)
 3. `SalesforceOAuth2Client` DPoP token path and tests. (done)
 4. `DPoPClientHttpRequestInterceptor`, `SalesforceTemplate` and `SalesforceServiceProvider` wiring and tests. (done)
-5. Live-check path, README, CLAUDE.md. (done; the live path compiles but has not been run against an org)
+5. Live-check path, README, CLAUDE.md. (done; run live: token is DPoP-bound, signed REST calls work, a bogus nonce is recovered from, Bearer with a bound token is refused)
 6. Quickstart (separate repo, after a snapshot is available): the quickstart has no client credentials example today, so add a plain client credentials example first, then a DPoP variant of it. (not started)
 
 ## Risks and open items
 
-- Salesforce behavior when DPoP is optional on the app (see fail-closed above).
+- Salesforce behavior when DPoP is optional on the app (see fail-closed above). Partly answered live: when the app *requires* DPoP, a token request with no proof gets `400 invalid_request`, "app requires proof of possession". The optional case is still untested.
 - Instance host different from token host: is a nonce for the token host accepted on the instance host? Untested; the seeding rule above assumes yes.
 - Probe from a non-client-credentials request (needed in M3) is untested.
 - `SalesforceTemplate` mutates `instanceUrl` when accessors are called; DPoP origin handling must read it at request time.

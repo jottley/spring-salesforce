@@ -101,10 +101,11 @@ import org.springframework.web.client.RestTemplate;
  *       org ({@code Organization.IsSandbox} and {@code OrganizationType}) and skips writes for
  *       anything else, or if it cannot tell. Set {@code SF_ALLOW_WRITES_IN_PRODUCTION=true} to
  *       override that.
- *   <li>{@code SF_DPOP=true} (optional): also check DPoP with the client credentials flow. It needs
- *       {@code SF_MY_DOMAIN_URL}, {@code SF_CLIENT_ID} and {@code SF_CLIENT_SECRET} and an app that
- *       requires DPoP; the checks are reads only. A supplied {@code SF_ACCESS_TOKEN} is not used,
- *       because it is not bound to a key this check holds.
+ *   <li>{@code SF_DPOP=true} (optional): run only the DPoP checks, with the client credentials
+ *       flow, instead of the Bearer checks. It needs {@code SF_MY_DOMAIN_URL}, {@code SF_CLIENT_ID}
+ *       and {@code SF_CLIENT_SECRET}; the checks are reads only. An app that requires DPoP refuses
+ *       every Bearer request, so this is the only mode that works against one. A supplied {@code
+ *       SF_ACCESS_TOKEN} is not used, because it is not bound to a key this check holds.
  *   <li>{@code SF_APEX_PATH} (optional): an Apex REST path such as {@code /MyService/} to GET.
  *   <li>{@code SF_PAGING_OBJECT} (optional): an sObject with more than 2000 rows, to exercise
  *       paging (defaults to ObjectPermissions, then common objects). The query batch size check
@@ -161,15 +162,20 @@ public class LiveSalesforceCheck {
             + "to run the live check; see the class comment.",
         haveCredentials());
     try {
-      authenticate();
-      versionAndFloor();
-      metadata();
-      dataAccess();
-      searchAcrossVersions();
-      limitsAndRecent();
-      optionalFeatures();
-      writes();
-      dpop();
+      if (dpopOnly()) {
+        // An app that requires DPoP refuses every Bearer request, so the Bearer steps cannot run
+        authenticated = true;
+        dpop();
+      } else {
+        authenticate();
+        versionAndFloor();
+        metadata();
+        dataAccess();
+        searchAcrossVersions();
+        limitsAndRecent();
+        optionalFeatures();
+        writes();
+      }
     } finally {
       runCleanup();
       // After the cleanup, because the token it revokes may be the one the run used
@@ -243,7 +249,7 @@ public class LiveSalesforceCheck {
    * because the client credentials flow may hand back the token the run itself used.
    */
   private void revocation() {
-    if (!authenticated) {
+    if (!authenticated || dpopOnly()) {
       return;
     }
     optional(
@@ -1276,7 +1282,7 @@ public class LiveSalesforceCheck {
    * Bearer call with the bound token. Reads only.
    */
   private void dpop() {
-    if (!"true".equalsIgnoreCase(env("SF_DPOP")) || !authenticated) {
+    if (!dpopOnly() || !authenticated) {
       return;
     }
     final DPoPBinding binding = DPoPBinding.generate();
@@ -1318,7 +1324,7 @@ public class LiveSalesforceCheck {
           SalesforceTemplate t = new SalesforceTemplate(token[0], instance[0], binding, real);
           LimitsResults limits = t.limitsOperations().getLimits();
           assertNotNull("DailyApiRequests", limits.getDailyApiRequests());
-          QueryResult<?> q = t.queryOperations().query("SELECT Id FROM Organization");
+          QueryResult q = t.queryOperations().query("SELECT Id FROM Organization");
           assertTrue("no organization row", q.getTotalSize() > 0);
           return "limits and a query succeeded with Authorization: DPoP";
         });
@@ -1453,6 +1459,11 @@ public class LiveSalesforceCheck {
   }
 
   // ------------------------------------------------------------------ helpers
+
+  /** Whether to run only the DPoP checks, which is what {@code SF_DPOP=true} selects. */
+  private static boolean dpopOnly() {
+    return "true".equalsIgnoreCase(env("SF_DPOP"));
+  }
 
   private boolean haveCredentials() {
     return (env("SF_ACCESS_TOKEN") != null && env("SF_INSTANCE_URL") != null)
