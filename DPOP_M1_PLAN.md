@@ -1,6 +1,6 @@
 # M1 plan: DPoP core + client credentials in the native client
 
-Status: in progress on the `dpop` branch. Steps 1 to 5 of "Order of work" are committed; step 6 is not started. The live DPoP check has been run against an org and passes (4 checks). Based on `DPOP_HANDOFF.md` and `spike/FINDINGS.md` (finding numbers below, "F1" to "F11", refer to the design-consequences list there).
+Status: in progress on the `dpop` branch. Steps 1 to 5 of "Order of work" are committed; step 6 is done on the quickstart `dpop` branch. The live DPoP check has been run against an org and passes (4 checks). Based on `DPOP_HANDOFF.md` and `spike/FINDINGS.md` (finding numbers below, "F1" to "F11", refer to the design-consequences list there).
 
 ## Scope
 
@@ -60,7 +60,7 @@ Apache header on every new file; `mvn spotless:apply`; Javadoc with `doclint=all
 3. `SalesforceOAuth2Client` DPoP token path and tests. (done)
 4. `DPoPClientHttpRequestInterceptor`, `SalesforceTemplate` and `SalesforceServiceProvider` wiring and tests. (done)
 5. Live-check path, README, CLAUDE.md. (done; run live: token is DPoP-bound, signed REST calls work, a bogus nonce is recovered from, Bearer with a bound token is refused)
-6. Quickstart (separate repo, after a snapshot is available): the quickstart has no client credentials example today, so add a plain client credentials example first, then a DPoP variant of it. (not started)
+6. Quickstart (separate repo, after a snapshot is available): the quickstart has no client credentials example today, so add a plain client credentials example first, then a DPoP variant of it. (done on the quickstart `dpop` branch, built against a locally installed 3.1.1-SNAPSHOT; run live against an org with the DPoP app. The pom must be repointed to a published version before it can merge.)
 
 ## Risks and open items
 
