@@ -60,7 +60,7 @@ Apache header on every new file; `mvn spotless:apply`; Javadoc with `doclint=all
 3. `SalesforceOAuth2Client` DPoP token path and tests. (done)
 4. `DPoPClientHttpRequestInterceptor`, `SalesforceTemplate` and `SalesforceServiceProvider` wiring and tests. (done)
 5. Live-check path, README, CLAUDE.md. (done; the live path compiles but has not been run against an org)
-6. Quickstart (separate repo, after a snapshot is available): add a DPoP client-credentials example. (not started)
+6. Quickstart (separate repo, after a snapshot is available): the quickstart has no client credentials example today, so add a plain client credentials example first, then a DPoP variant of it. (not started)
 
 ## Risks and open items
 
