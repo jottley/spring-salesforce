@@ -64,6 +64,8 @@ import org.springframework.salesforce.api.impl.SalesforceTemplate;
 import org.springframework.salesforce.connect.AccessGrant;
 import org.springframework.salesforce.connect.SalesforceOAuth2Client;
 import org.springframework.salesforce.connect.SalesforceServiceProvider;
+import org.springframework.salesforce.dpop.DPoPBinding;
+import org.springframework.salesforce.dpop.DPoPNonceProvider;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
@@ -99,6 +101,10 @@ import org.springframework.web.client.RestTemplate;
  *       org ({@code Organization.IsSandbox} and {@code OrganizationType}) and skips writes for
  *       anything else, or if it cannot tell. Set {@code SF_ALLOW_WRITES_IN_PRODUCTION=true} to
  *       override that.
+ *   <li>{@code SF_DPOP=true} (optional): also check DPoP with the client credentials flow. It needs
+ *       {@code SF_MY_DOMAIN_URL}, {@code SF_CLIENT_ID} and {@code SF_CLIENT_SECRET} and an app that
+ *       requires DPoP; the checks are reads only. A supplied {@code SF_ACCESS_TOKEN} is not used,
+ *       because it is not bound to a key this check holds.
  *   <li>{@code SF_APEX_PATH} (optional): an Apex REST path such as {@code /MyService/} to GET.
  *   <li>{@code SF_PAGING_OBJECT} (optional): an sObject with more than 2000 rows, to exercise
  *       paging (defaults to ObjectPermissions, then common objects). The query batch size check
@@ -163,6 +169,7 @@ public class LiveSalesforceCheck {
       limitsAndRecent();
       optionalFeatures();
       writes();
+      dpop();
     } finally {
       runCleanup();
       // After the cleanup, because the token it revokes may be the one the run used
@@ -1261,6 +1268,92 @@ public class LiveSalesforceCheck {
       skip(name, "could not identify the org, so writes are refused (" + describe(t) + ")");
     }
     return false;
+  }
+
+  /**
+   * DPoP with the client credentials flow, behind {@code SF_DPOP=true}: a bound token, REST calls
+   * signed through {@link SalesforceTemplate}, recovery from a stale nonce, and the refusal of a
+   * Bearer call with the bound token. Reads only.
+   */
+  private void dpop() {
+    if (!"true".equalsIgnoreCase(env("SF_DPOP")) || !authenticated) {
+      return;
+    }
+    final DPoPBinding binding = DPoPBinding.generate();
+    final String[] token = new String[1];
+    final String[] instance = new String[1];
+    final SalesforceOAuth2Client[] oauth = new SalesforceOAuth2Client[1];
+    optional(
+        "dpop: client credentials token is DPoP-bound",
+        () -> {
+          String clientId = env("SF_CLIENT_ID");
+          String clientSecret = env("SF_CLIENT_SECRET");
+          String myDomain = trimSlash(env("SF_MY_DOMAIN_URL"));
+          if (clientId == null || clientSecret == null || myDomain == null) {
+            throw new Skip("needs SF_MY_DOMAIN_URL, SF_CLIENT_ID and SF_CLIENT_SECRET");
+          }
+          oauth[0] =
+              new SalesforceServiceProvider(
+                      clientId,
+                      clientSecret,
+                      myDomain + "/services/oauth2/authorize",
+                      myDomain + "/services/oauth2/token")
+                  .getOAuth2Client();
+          AccessGrant grant = oauth[0].clientCredentialsAccess(env("SF_SCOPE"), binding);
+          token[0] = grant.getAccessToken();
+          secrets.add(token[0]);
+          instance[0] = grant.getInstanceUrl() != null ? grant.getInstanceUrl() : myDomain;
+          rememberHost(instance[0]);
+          assertEquals("DPoP", grant.getTokenType());
+          return "token_type DPoP";
+        });
+    if (token[0] == null) {
+      skip("dpop: REST calls", "no DPoP token");
+      return;
+    }
+    DPoPNonceProvider real = oauth[0].dpopNonceProvider();
+    optional(
+        "dpop: REST calls are signed",
+        () -> {
+          SalesforceTemplate t = new SalesforceTemplate(token[0], instance[0], binding, real);
+          LimitsResults limits = t.limitsOperations().getLimits();
+          assertNotNull("DailyApiRequests", limits.getDailyApiRequests());
+          QueryResult<?> q = t.queryOperations().query("SELECT Id FROM Organization");
+          assertTrue("no organization row", q.getTotalSize() > 0);
+          return "limits and a query succeeded with Authorization: DPoP";
+        });
+    optional(
+        "dpop: a stale nonce is recovered from",
+        () -> {
+          DPoPNonceProvider stale =
+              new DPoPNonceProvider() {
+                @Override
+                public String current(URI uri, DPoPBinding b) {
+                  return "stale-nonce";
+                }
+
+                @Override
+                public String refresh(URI uri, DPoPBinding b) {
+                  return real.refresh(uri, b);
+                }
+              };
+          SalesforceTemplate t = new SalesforceTemplate(token[0], instance[0], binding, stale);
+          t.limitsOperations().getLimits();
+          return "a call with a bogus nonce succeeded after one nonce lookup and retry";
+        });
+    optional(
+        "dpop: Bearer with a bound token is refused",
+        () -> {
+          SalesforceTemplate t = new SalesforceTemplate(token[0], instance[0]);
+          Exception refused = null;
+          try {
+            t.limitsOperations().getLimits();
+          } catch (Exception e) {
+            refused = e;
+          }
+          assertNotNull("a Bearer call with a bound token worked", refused);
+          return "refused with " + refused.getClass().getSimpleName();
+        });
   }
 
   // ------------------------------------------------------------------ check plumbing

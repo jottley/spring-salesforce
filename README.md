@@ -54,6 +54,22 @@ Salesforce salesforce = provider.getApi(grant.getAccessToken());
 
 No refresh token is returned; request a new token when the current one expires.
 
+### DPoP (sender-constrained tokens)
+Salesforce can require DPoP ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)) on an app: the access token is then bound to a key pair you hold, and every request must carry a fresh proof signed with that key. It needs a My Domain URL. DPoP is opt-in; existing Bearer methods and constructors are unchanged.
+
+```java
+DPoPBinding binding = DPoPBinding.generate();   // one key per authorized client; keep it with the token
+
+AccessGrant grant = provider.getOAuth2Client().clientCredentialsAccess(null, binding);
+Salesforce salesforce = provider.getApi(grant.getAccessToken(), grant.getInstanceUrl(), binding);
+```
+
+- The binding is passed per call, not stored on the OAuth client, because the client is shared. If the token response is not DPoP-bound, `DPoPException` is thrown rather than falling back to Bearer.
+- The library keeps nothing between runs: keys, tokens and nonces are yours to store. `DPoPBinding.of(privateKeyPkcs8, publicKeyX509)` rebuilds a binding from `privateKeyPkcs8()` and `publicKeyX509()`; treat the private key as a secret. Nonces are held in memory by default; pass a `DPoPNonceStore` to the `SalesforceOAuth2Client` constructor to share them.
+- Nonces come only from the token endpoint. REST calls are sent with the current nonce, and on `401 INVALID_AUTH_HEADER` the library fetches a new nonce and retries once with a new proof. Any other failure is reported as usual.
+- A Bearer call with a DPoP-bound token looks like an expired session (`INVALID_SESSION_ID`); do not refresh on that, check that the call is signed.
+- Only the client credentials flow is supported so far.
+
 ## Maven
 To include in your Maven project, use the following repository and dependency
 
@@ -147,7 +163,7 @@ export SF_CLIENT_SECRET=...
 mvn -Dtest=LiveSalesforceCheck -Djacoco.skip=true -DfailIfNoSpecifiedTests=false test
 ```
 
-See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`).
+See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`, `SF_DPOP`). `SF_DPOP=true` adds read-only DPoP checks with client credentials; the app must require DPoP.
 
 ## Releasing
 
