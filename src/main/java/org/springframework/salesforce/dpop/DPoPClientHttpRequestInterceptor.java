@@ -13,14 +13,11 @@
  */
 package org.springframework.salesforce.dpop;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import org.jspecify.annotations.NonNull;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpRequest;
-import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.ClientHttpRequestExecution;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.http.client.ClientHttpResponse;
@@ -129,7 +126,7 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
     }
 
     // The body can be read only once, so keep it for the caller if this is not the error we retry
-    BufferedResponse buffered = new BufferedResponse(response);
+    BufferedClientHttpResponse buffered = new BufferedClientHttpResponse(response);
     if (!buffered.bodyContains(INVALID_AUTH_HEADER)) {
       return buffered;
     }
@@ -166,72 +163,5 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
         DPOP_HEADER,
         proofFactory.create(
             binding, request.getMethod().name(), request.getURI(), nonce, accessToken));
-  }
-
-  /** A response whose body has been read into memory so it can be inspected and still returned. */
-  private static final class BufferedResponse implements ClientHttpResponse {
-
-    /** The original response, kept for its status and headers. */
-    private final ClientHttpResponse delegate;
-
-    /** The body. */
-    private final byte[] bytes;
-
-    /** The stream handed out by {@link #getBody()}; callers may ask for it repeatedly. */
-    private final InputStream stream;
-
-    /**
-     * Reads and closes the original response.
-     *
-     * @param delegate the response to buffer
-     * @throws IOException if the body cannot be read
-     */
-    private BufferedResponse(ClientHttpResponse delegate) throws IOException {
-      this.delegate = delegate;
-      try (InputStream in = delegate.getBody()) {
-        this.bytes = in.readAllBytes();
-      }
-      this.stream = new ByteArrayInputStream(bytes);
-    }
-
-    /**
-     * Tells whether the body contains the text.
-     *
-     * @param text the text to look for
-     * @return {@code true} if the body contains it
-     */
-    private boolean bodyContains(String text) {
-      return new String(bytes, java.nio.charset.StandardCharsets.UTF_8).contains(text);
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    public @NonNull HttpStatusCode getStatusCode() throws IOException {
-      return delegate.getStatusCode();
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    public @NonNull String getStatusText() throws IOException {
-      return delegate.getStatusText();
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    public @NonNull HttpHeaders getHeaders() {
-      return delegate.getHeaders();
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    public @NonNull InputStream getBody() {
-      return stream;
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    public void close() {
-      delegate.close();
-    }
   }
 }
