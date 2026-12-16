@@ -64,7 +64,7 @@ public class DPoPClientCredentialsTokenResponseClient
    * Creates the client.
    *
    * @param bindings supplies the key of each registration
-   * @param nonces where nonces are kept; share it with {@code SalesforceDPoP} so REST calls start
+   * @param nonces where nonces are kept; share it with {@link SalesforceDPoP} so REST calls start
    *     with the nonce the token endpoint issued
    * @throws IllegalArgumentException if an argument is missing
    */
