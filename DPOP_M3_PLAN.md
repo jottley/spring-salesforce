@@ -71,7 +71,7 @@ Apache header on every file; `mvn spotless:apply`; Javadoc with `doclint=all` on
 ## Order of work (one commit each, each green)
 
 1. Client: `dpop_jkt` authorize URL, DPoP code exchange, DPoP refresh, DPoP revoke, `DPoPReauthorizationRequiredException`, and tests 1 to 4, 8.
-2. SPI and coordinator: `DPoPRefreshStore`, `InMemoryDPoPRefreshStore`, `DPoPRefreshCoordinator`, `RotatedTokenNotPersistedException`, and tests 5 to 7.
+2. (done) SPI and coordinator: `DPoPRefreshStore`, `InMemoryDPoPRefreshStore`, `DPoPRefreshCoordinator`, `RotatedTokenNotPersistedException`, and tests 5 to 7.
 3. Live check refresh section, README and CLAUDE.md.
 4. Quickstart: native DPoP login, RTR fix, DPoP logout; run it live with a real login.
 

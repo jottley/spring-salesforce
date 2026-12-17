@@ -401,12 +401,13 @@ public class SalesforceOAuth2Client {
    * <p>With refresh token rotation (which apps that use DPoP are expected to have) the response
    * carries a <b>new refresh token</b>, and the old one stops working after a short grace window,
    * after which replaying it revokes the whole token family. Store the new refresh token before you
-   * use the new access token, and never run two refreshes for one token at once; {@code
+   * use the new access token, and never run two refreshes for one token at once; {@link
    * DPoPRefreshCoordinator} does both.
    *
    * <p>A refresh signed with a key other than the token's fails with {@code invalid_dpop_proof} and
-   * does not revoke anything. {@code invalid_grant} means the refresh token is expired, revoked or
-   * was replayed after rotation; Salesforce does not say which, and the user must authorize again.
+   * does not revoke anything. {@code invalid_grant} (an HTTP 400) means the refresh token is
+   * expired, revoked or was replayed after rotation; Salesforce does not say which, and the user
+   * must authorize again.
    *
    * @param refreshToken the refresh token
    * @param binding the key the refresh token is bound to
