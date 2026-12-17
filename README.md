@@ -68,7 +68,7 @@ Salesforce salesforce = provider.getApi(grant.getAccessToken(), grant.getInstanc
 - The library keeps nothing between runs: keys, tokens and nonces are yours to store. `DPoPBinding.of(privateKeyPkcs8, publicKeyX509)` rebuilds a binding from `privateKeyPkcs8()` and `publicKeyX509()`; treat the private key as a secret. Nonces are held in memory by default; pass a `DPoPNonceStore` to the `SalesforceOAuth2Client` constructor to share them.
 - Nonces come only from the token endpoint. REST calls are sent with the current nonce, and on `401 INVALID_AUTH_HEADER` the library fetches a new nonce and retries once with a new proof. Any other failure is reported as usual.
 - A Bearer call with a DPoP-bound token looks like an expired session (`INVALID_SESSION_ID`); do not refresh on that, check that the call is signed.
-- Authorization code, refresh and revoke are supported on the native `SalesforceOAuth2Client` (see below). The Spring Security adapter still covers client credentials only.
+- Authorization code, refresh and revoke are supported on the native `SalesforceOAuth2Client` (see below). The Spring Security adapter covers client credentials and, below, a user login with refresh.
 
 #### Authorization code, refresh and revoke
 
@@ -114,6 +114,36 @@ Salesforce salesforce = new SalesforceDPoP(bindings, nonces).api(client);
 - Register the client with `client_secret_post` (or `client_secret_basic`) and the My Domain token URI. A token response that is not `DPoP` throws `DPoPException`.
 - Spring Security's authorized client drops the token response's `instance_url`, so `api(client)` uses the origin of the registration's token URI. Pass the instance URL as a second argument if yours differs.
 - `InMemoryDPoPBindings` makes a new key per process, so a restart needs a new token. That is fine for client credentials; implement `DPoPBindings` to persist keys.
+
+#### With Spring Security (login and refresh)
+
+Same optional dependency. Each login gets its own key, so one stolen key binds one login. Spring's refresh request does not say which user it is for, so the key is found by refresh token through `DPoPTokenBindings`; implement it over your own store to survive restarts (the in-memory one is for tests and demos).
+
+```java
+DPoPTokenBindings tokenBindings = new InMemoryDPoPTokenBindings();
+DPoPNonceStore nonces = new InMemoryDPoPNonceStore();
+
+// 1. The authorization request carries dpop_jkt and PKCE; the key stays in the server-side session.
+DefaultOAuth2AuthorizationRequestResolver resolver =
+    new DefaultOAuth2AuthorizationRequestResolver(registrations, "/oauth2/authorization");
+resolver.setAuthorizationRequestCustomizer(new DPoPAuthorizationRequestCustomizer(Set.of("salesforce")));
+
+// 2. Code exchange and refresh are signed with that key.
+codeClient    = new DPoPAuthorizationCodeTokenResponseClient(tokenBindings, nonces);   // oauth2Login tokenEndpoint
+refreshClient = new DPoPRefreshTokenTokenResponseClient(tokenBindings, nonces);        // RefreshTokenOAuth2AuthorizedClientProvider
+
+// 3. Forget the key when the authorized client is removed.
+OAuth2AuthorizedClientService service =
+    new DPoPOAuth2AuthorizedClientService(new InMemoryOAuth2AuthorizedClientService(registrations), tokenBindings);
+
+// 4. Calls.
+Salesforce salesforce = new SalesforceDPoP(new InMemoryDPoPBindings(), nonces).userApi(authorizedClient, tokenBindings);
+```
+
+- Request the `refresh_token` scope: without a refresh token the key cannot be found, and `userApi` throws `DPoPException`. Nothing is ever sent unsigned.
+- Refreshes of one token are serialized in this process, and the old token is forgotten once the rotated one is recorded, so a late second caller fails with `DPoPException` instead of replaying the old token and revoking the family. A multi-instance deployment needs its own lock.
+- `invalid_grant` (not the IP restriction variant) forgets the key and surfaces Spring's `OAuth2AuthorizationException`: send the user back through login.
+- Spring saves the refreshed client after the provider returns, so a crash in between can lose the rotated refresh token. The native `DPoPRefreshCoordinator` saves first and avoids this.
 
 ## Maven
 To include in your Maven project, use the following repository and dependency
