@@ -165,6 +165,54 @@ public class SalesforceOAuth2Client {
    */
   public String buildAuthorizeUrl(
       String redirectUri, String scope, String state, String codeChallenge) {
+    return authorizeUrl(redirectUri, scope, state, codeChallenge, null);
+  }
+
+  /**
+   * Builds the authorization URL for the authorization code flow with PKCE and DPoP (RFC 9449). The
+   * URL carries {@code dpop_jkt}, the thumbprint of the binding's key, which binds the code to that
+   * key; Salesforce rejects the request without it when the app requires DPoP. So the key must
+   * exist before the redirect: create it with {@link DPoPBinding#generate()}, keep it next to the
+   * PKCE verifier and {@code state} until the callback, and pass it to {@link
+   * #exchangeForAccess(String, String, String, DPoPBinding)}.
+   *
+   * <p>The authorization endpoint must be on the org's My Domain URL; the {@code
+   * login.salesforce.com} and {@code test.salesforce.com} gateways are not expected to work with
+   * DPoP.
+   *
+   * @param redirectUri the redirect URI; omitted if {@code null}
+   * @param scope the space-separated scopes; omitted if {@code null}
+   * @param state an opaque state value; omitted if {@code null}
+   * @param codeChallenge the PKCE code challenge (method {@code S256}), required
+   * @param binding the key the tokens will be bound to
+   * @return the URL to send the user to; the encoding rules of {@link #buildAuthorizeUrl(String,
+   *     String, String)} apply
+   * @throws IllegalArgumentException if the binding is null or the code challenge is null or blank
+   *     (DPoP is meant to be used together with PKCE)
+   */
+  public String buildAuthorizeUrl(
+      String redirectUri, String scope, String state, String codeChallenge, DPoPBinding binding) {
+    if (binding == null) {
+      throw new IllegalArgumentException("A DPoP binding is required");
+    }
+    if (codeChallenge == null || codeChallenge.isBlank()) {
+      throw new IllegalArgumentException("A PKCE code challenge is required with DPoP");
+    }
+    return authorizeUrl(redirectUri, scope, state, codeChallenge, binding.thumbprint());
+  }
+
+  /**
+   * Builds the authorization URL.
+   *
+   * @param redirectUri the redirect URI; omitted if {@code null}
+   * @param scope the space-separated scopes; omitted if {@code null}
+   * @param state an opaque state value; omitted if {@code null}
+   * @param codeChallenge the PKCE code challenge; omitted if {@code null} or blank
+   * @param dpopJkt the key thumbprint for {@code dpop_jkt}; omitted if {@code null}
+   * @return the URL
+   */
+  private String authorizeUrl(
+      String redirectUri, String scope, String state, String codeChallenge, String dpopJkt) {
     org.springframework.web.util.UriComponentsBuilder builder =
         org.springframework.web.util.UriComponentsBuilder.fromUriString(authorizeUrl);
     builder.queryParam("response_type", "code");
@@ -181,6 +229,10 @@ public class SalesforceOAuth2Client {
     if (codeChallenge != null && !codeChallenge.isBlank()) {
       builder.queryParam("code_challenge", encodeValue(codeChallenge));
       builder.queryParam("code_challenge_method", "S256");
+    }
+    if (dpopJkt != null) {
+      // The thumbprint is base64url, so it needs no encoding
+      builder.queryParam("dpop_jkt", dpopJkt);
     }
     return builder.build().toUriString();
   }
@@ -262,6 +314,45 @@ public class SalesforceOAuth2Client {
    */
   public AccessGrant exchangeForAccess(
       String authorizationCode, String redirectUri, String codeVerifier) {
+    return postForToken(codeParameters(authorizationCode, redirectUri, codeVerifier));
+  }
+
+  /**
+   * Exchanges an authorization code for DPoP-bound tokens (RFC 9449). The request carries a proof
+   * signed with the binding's key, which must be the key whose thumbprint was sent as {@code
+   * dpop_jkt} in {@link #buildAuthorizeUrl(String, String, String, String, DPoPBinding)}. If
+   * Salesforce answers with a nonce challenge the request is repeated once, with a new proof that
+   * carries the nonce.
+   *
+   * <p>The response carries the refresh token. Keep it together with the binding: the token is
+   * useless without the key, and the key is useless without the token.
+   *
+   * @param authorizationCode the code returned to the redirect URI
+   * @param redirectUri the redirect URI used when authorizing; omitted if {@code null}
+   * @param codeVerifier the PKCE verifier; omitted if {@code null} or blank
+   * @param binding the key the code was bound to
+   * @return the token response
+   * @throws IllegalArgumentException if the binding is null
+   * @throws DPoPException if the token is not DPoP-bound
+   * @throws org.springframework.web.client.RestClientException if the token endpoint returns an
+   *     error status other than the one nonce challenge, or the request fails
+   * @throws IllegalStateException if the response has no body
+   */
+  public AccessGrant exchangeForAccess(
+      String authorizationCode, String redirectUri, String codeVerifier, DPoPBinding binding) {
+    return postForToken(codeParameters(authorizationCode, redirectUri, codeVerifier), binding);
+  }
+
+  /**
+   * Builds the form parameters of an authorization code exchange.
+   *
+   * @param authorizationCode the code
+   * @param redirectUri the redirect URI; omitted if {@code null}
+   * @param codeVerifier the PKCE verifier; omitted if {@code null} or blank
+   * @return the parameters
+   */
+  private MultiValueMap<String, String> codeParameters(
+      String authorizationCode, String redirectUri, String codeVerifier) {
     MultiValueMap<String, String> parameters = new LinkedMultiValueMap<>();
     parameters.add("grant_type", "authorization_code");
     parameters.add("code", authorizationCode);
@@ -273,8 +364,7 @@ public class SalesforceOAuth2Client {
     if (codeVerifier != null && !codeVerifier.isBlank()) {
       parameters.add("code_verifier", codeVerifier);
     }
-
-    return postForToken(parameters);
+    return parameters;
   }
 
   /**
@@ -300,13 +390,50 @@ public class SalesforceOAuth2Client {
    * @throws IllegalStateException if the response has no body
    */
   public AccessGrant refreshAccess(String refreshToken) {
+    return postForToken(refreshParameters(refreshToken));
+  }
+
+  /**
+   * Obtains a new access token using a DPoP-bound refresh token (RFC 9449). The request carries a
+   * proof signed with the key the token is bound to; if Salesforce answers with a nonce challenge
+   * the request is repeated once, with a new proof that carries the nonce.
+   *
+   * <p>With refresh token rotation (which apps that use DPoP are expected to have) the response
+   * carries a <b>new refresh token</b>, and the old one stops working after a short grace window,
+   * after which replaying it revokes the whole token family. Store the new refresh token before you
+   * use the new access token, and never run two refreshes for one token at once; {@code
+   * DPoPRefreshCoordinator} does both.
+   *
+   * <p>A refresh signed with a key other than the token's fails with {@code invalid_dpop_proof} and
+   * does not revoke anything. {@code invalid_grant} means the refresh token is expired, revoked or
+   * was replayed after rotation; Salesforce does not say which, and the user must authorize again.
+   *
+   * @param refreshToken the refresh token
+   * @param binding the key the refresh token is bound to
+   * @return the token response, with the rotated refresh token
+   * @throws IllegalArgumentException if the binding is null
+   * @throws DPoPException if the token is not DPoP-bound
+   * @throws org.springframework.web.client.RestClientException if the token endpoint returns an
+   *     error status other than the one nonce challenge, or the request fails
+   * @throws IllegalStateException if the response has no body
+   */
+  public AccessGrant refreshAccess(String refreshToken, DPoPBinding binding) {
+    return postForToken(refreshParameters(refreshToken), binding);
+  }
+
+  /**
+   * Builds the form parameters of a refresh.
+   *
+   * @param refreshToken the refresh token
+   * @return the parameters
+   */
+  private MultiValueMap<String, String> refreshParameters(String refreshToken) {
     MultiValueMap<String, String> parameters = new LinkedMultiValueMap<>();
     parameters.add("grant_type", "refresh_token");
     parameters.add("refresh_token", refreshToken);
     parameters.add("client_id", clientId);
     addClientSecret(parameters);
-
-    return postForToken(parameters);
+    return parameters;
   }
 
   /**
@@ -407,6 +534,56 @@ public class SalesforceOAuth2Client {
   }
 
   /**
+   * Revokes a token that is bound to a DPoP key (RFC 9449). Salesforce requires the proof: {@link
+   * #revokeToken(String)}, which sends none, fails with a misleading {@code invalid_token} and
+   * leaves a DPoP-bound session alive. If Salesforce answers with a nonce challenge the request is
+   * repeated once, with a new proof that carries the nonce.
+   *
+   * <p>Revoking the refresh token also ends the access token. Afterwards REST calls with the access
+   * token fail with {@code 401 INVALID_AUTH_HEADER}, like any other bad DPoP request.
+   *
+   * @param token the refresh token or the access token to revoke
+   * @param binding the key the token is bound to
+   * @throws IllegalArgumentException if the token is null or blank, or the binding is null
+   * @throws IllegalStateException if the revoke URL could not be derived from the token URL
+   * @throws org.springframework.web.client.HttpClientErrorException if Salesforce returns an error
+   *     status other than the one nonce challenge
+   */
+  public void revokeToken(String token, DPoPBinding binding) {
+    if (token == null || token.isBlank()) {
+      throw new IllegalArgumentException("The token to revoke must not be blank");
+    }
+    if (binding == null) {
+      throw new IllegalArgumentException("A DPoP binding is required");
+    }
+    if (revokeUrl == null) {
+      throw new IllegalStateException(
+          "The revoke URL cannot be derived: the token URL does not end with /token");
+    }
+    HttpHeaders headers = new HttpHeaders();
+    headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+    MultiValueMap<String, String> parameters = new LinkedMultiValueMap<>();
+    parameters.add("token", token);
+
+    dpopTemplate(binding)
+        .exchange(revokeUrl, HttpMethod.POST, new HttpEntity<>(parameters, headers), Void.class);
+  }
+
+  /**
+   * Builds a template whose requests are signed with the binding's key and answer a nonce
+   * challenge. A template of its own per call: the interceptor is bound to one key, and these
+   * requests are rare. It shares the request factory of the main template.
+   *
+   * @param binding the key to sign with
+   * @return the template
+   */
+  private RestTemplate dpopTemplate(DPoPBinding binding) {
+    RestTemplate dpopTemplate = new RestTemplate(restTemplate.getRequestFactory());
+    dpopTemplate.getInterceptors().add(new DPoPTokenRequestInterceptor(binding, nonceStore));
+    return dpopTemplate;
+  }
+
+  /**
    * Posts the form parameters to the token endpoint and records the returned instance URL, if any.
    *
    * @param parameters the form parameters for the token request
@@ -446,19 +623,15 @@ public class SalesforceOAuth2Client {
     if (binding == null) {
       throw new IllegalArgumentException("A DPoP binding is required");
     }
-    // A template of its own per call: the interceptor is bound to one key, and token requests are
-    // rare. It shares the request factory of the main template.
-    RestTemplate dpopTemplate = new RestTemplate(restTemplate.getRequestFactory());
-    dpopTemplate.getInterceptors().add(new DPoPTokenRequestInterceptor(binding, nonceStore));
-
     HttpHeaders headers = new HttpHeaders();
     headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
     ResponseEntity<AccessGrant> response =
-        dpopTemplate.exchange(
-            accessTokenUrl,
-            HttpMethod.POST,
-            new HttpEntity<>(parameters, headers),
-            AccessGrant.class);
+        dpopTemplate(binding)
+            .exchange(
+                accessTokenUrl,
+                HttpMethod.POST,
+                new HttpEntity<>(parameters, headers),
+                AccessGrant.class);
     AccessGrant grant = response.getBody();
     if (grant != null && !DPOP_TOKEN_TYPE.equalsIgnoreCase(grant.getTokenType())) {
       throw new DPoPException(
