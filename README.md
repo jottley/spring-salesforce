@@ -70,6 +70,26 @@ Salesforce salesforce = provider.getApi(grant.getAccessToken(), grant.getInstanc
 - A Bearer call with a DPoP-bound token looks like an expired session (`INVALID_SESSION_ID`); do not refresh on that, check that the call is signed.
 - Only the client credentials flow is supported so far.
 
+#### With Spring Security (client credentials)
+
+Spring Security has no client-side DPoP, so the library adds it. `spring-security-oauth2-client` is an optional dependency: add it yourself (built against 7.0, tested against 7.2). Nothing outside the `org.springframework.salesforce.security` package uses it.
+
+```java
+DPoPBindings bindings = new InMemoryDPoPBindings();     // one key per registration, in memory
+DPoPNonceStore nonces = new InMemoryDPoPNonceStore();   // share it between the two classes below
+
+OAuth2AuthorizedClientManager manager = ...;            // as usual, with a ClientCredentialsOAuth2AuthorizedClientProvider
+provider.setAccessTokenResponseClient(new DPoPClientCredentialsTokenResponseClient(bindings, nonces));
+
+OAuth2AuthorizedClient client = manager.authorize(
+    OAuth2AuthorizeRequest.withClientRegistrationId("salesforce").principal("app").build());
+Salesforce salesforce = new SalesforceDPoP(bindings, nonces).api(client);
+```
+
+- Register the client with `client_secret_post` (or `client_secret_basic`) and the My Domain token URI. A token response that is not `DPoP` throws `DPoPException`.
+- Spring Security's authorized client drops the token response's `instance_url`, so `api(client)` uses the origin of the registration's token URI. Pass the instance URL as a second argument if yours differs.
+- `InMemoryDPoPBindings` makes a new key per process, so a restart needs a new token. That is fine for client credentials; implement `DPoPBindings` to persist keys.
+
 ## Maven
 To include in your Maven project, use the following repository and dependency
 
@@ -163,7 +183,7 @@ export SF_CLIENT_SECRET=...
 mvn -Dtest=LiveSalesforceCheck -Djacoco.skip=true -DfailIfNoSpecifiedTests=false test
 ```
 
-See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`, `SF_DPOP`). `SF_DPOP=true` runs only read-only DPoP checks with client credentials instead of the Bearer checks (an app that requires DPoP refuses Bearer requests).
+See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`, `SF_DPOP`). `SF_DPOP=true` runs only read-only DPoP checks with client credentials (native and Spring Security paths) instead of the Bearer checks (an app that requires DPoP refuses Bearer requests).
 
 ## Releasing
 

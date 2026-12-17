@@ -66,6 +66,22 @@ import org.springframework.salesforce.connect.SalesforceOAuth2Client;
 import org.springframework.salesforce.connect.SalesforceServiceProvider;
 import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPNonceProvider;
+import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.InMemoryDPoPNonceStore;
+import org.springframework.salesforce.security.DPoPBindings;
+import org.springframework.salesforce.security.DPoPClientCredentialsTokenResponseClient;
+import org.springframework.salesforce.security.InMemoryDPoPBindings;
+import org.springframework.salesforce.security.SalesforceDPoP;
+import org.springframework.security.oauth2.client.AuthorizedClientServiceOAuth2AuthorizedClientManager;
+import org.springframework.security.oauth2.client.InMemoryOAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientProviderBuilder;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
+import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
@@ -105,7 +121,8 @@ import org.springframework.web.client.RestTemplate;
  *       flow, instead of the Bearer checks. It needs {@code SF_MY_DOMAIN_URL}, {@code SF_CLIENT_ID}
  *       and {@code SF_CLIENT_SECRET}; the checks are reads only. An app that requires DPoP refuses
  *       every Bearer request, so this is the only mode that works against one. A supplied {@code
- *       SF_ACCESS_TOKEN} is not used, because it is not bound to a key this check holds.
+ *       SF_ACCESS_TOKEN} is not used, because it is not bound to a key this check holds. The Spring
+ *       Security path ({@code SalesforceDPoP}) is checked too.
  *   <li>{@code SF_APEX_PATH} (optional): an Apex REST path such as {@code /MyService/} to GET.
  *   <li>{@code SF_PAGING_OBJECT} (optional): an sObject with more than 2000 rows, to exercise
  *       paging (defaults to ObjectPermissions, then common objects). The query batch size check
@@ -166,6 +183,7 @@ public class LiveSalesforceCheck {
         // An app that requires DPoP refuses every Bearer request, so the Bearer steps cannot run
         authenticated = true;
         dpop();
+        dpopSpring();
       } else {
         authenticate();
         versionAndFloor();
@@ -1359,6 +1377,88 @@ public class LiveSalesforceCheck {
           }
           assertNotNull("a Bearer call with a bound token worked", refused);
           return "refused with " + refused.getClass().getSimpleName();
+        });
+  }
+
+  /**
+   * DPoP through Spring Security's client credentials grant, behind {@code SF_DPOP=true}: the token
+   * from {@link DPoPClientCredentialsTokenResponseClient} through an {@code
+   * OAuth2AuthorizedClientManager}, REST calls from {@link SalesforceDPoP} (the instance URL is the
+   * token URI's origin), and a nonce lookup with the client secret sent in the form. Reads only.
+   */
+  private void dpopSpring() {
+    if (!dpopOnly()) {
+      return;
+    }
+    final DPoPBindings bindings = new InMemoryDPoPBindings();
+    final DPoPNonceStore nonces = new InMemoryDPoPNonceStore();
+    final OAuth2AuthorizedClient[] authorized = new OAuth2AuthorizedClient[1];
+    final ClientRegistration[] registration = new ClientRegistration[1];
+    optional(
+        "dpop spring: client credentials token is DPoP-bound",
+        () -> {
+          String clientId = env("SF_CLIENT_ID");
+          String clientSecret = env("SF_CLIENT_SECRET");
+          String myDomain = trimSlash(env("SF_MY_DOMAIN_URL"));
+          if (clientId == null || clientSecret == null || myDomain == null) {
+            throw new Skip("needs SF_MY_DOMAIN_URL, SF_CLIENT_ID and SF_CLIENT_SECRET");
+          }
+          ClientRegistration.Builder builder =
+              ClientRegistration.withRegistrationId("salesforce")
+                  .clientId(clientId)
+                  .clientSecret(clientSecret)
+                  .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
+                  .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
+                  .tokenUri(myDomain + "/services/oauth2/token");
+          if (env("SF_SCOPE") != null) {
+            builder.scope(env("SF_SCOPE").split("[ ,]+"));
+          }
+          registration[0] = builder.build();
+          InMemoryClientRegistrationRepository repository =
+              new InMemoryClientRegistrationRepository(registration[0]);
+          AuthorizedClientServiceOAuth2AuthorizedClientManager manager =
+              new AuthorizedClientServiceOAuth2AuthorizedClientManager(
+                  repository, new InMemoryOAuth2AuthorizedClientService(repository));
+          manager.setAuthorizedClientProvider(
+              OAuth2AuthorizedClientProviderBuilder.builder()
+                  .clientCredentials(
+                      c ->
+                          c.accessTokenResponseClient(
+                              new DPoPClientCredentialsTokenResponseClient(bindings, nonces)))
+                  .build());
+          authorized[0] =
+              manager.authorize(
+                  OAuth2AuthorizeRequest.withClientRegistrationId("salesforce")
+                      .principal("live-check")
+                      .build());
+          assertNotNull("no authorized client", authorized[0]);
+          secrets.add(authorized[0].getAccessToken().getTokenValue());
+          assertEquals(
+              OAuth2AccessToken.TokenType.DPOP, authorized[0].getAccessToken().getTokenType());
+          return "token type DPoP through OAuth2AuthorizedClientManager";
+        });
+    if (authorized[0] == null) {
+      skip("dpop spring: REST calls", "no DPoP token");
+      return;
+    }
+    optional(
+        "dpop spring: REST calls are signed",
+        () -> {
+          Salesforce api = new SalesforceDPoP(bindings, nonces).api(authorized[0]);
+          assertNotNull(
+              "DailyApiRequests", api.limitsOperations().getLimits().getDailyApiRequests());
+          QueryResult q = api.queryOperations().query("SELECT Id FROM Organization");
+          assertTrue("no organization row", q.getTotalSize() > 0);
+          return "limits and a query succeeded; instance URL was the token URI's origin";
+        });
+    optional(
+        "dpop spring: an unknown nonce is looked up with client_secret_post",
+        () -> {
+          // A new, empty nonce store: the first call must get a nonce from the token endpoint
+          Salesforce api =
+              new SalesforceDPoP(bindings, new InMemoryDPoPNonceStore()).api(authorized[0]);
+          api.limitsOperations().getLimits();
+          return "a call without a known nonce succeeded after one nonce lookup";
         });
   }
 

@@ -1,6 +1,6 @@
 # M2 plan: Spring Security adapter for client credentials
 
-Status: proposal, not started. Builds on M1 (`DPOP_M1_PLAN.md`, done) and the findings in `spike/FINDINGS.md`.
+Status: steps 1 to 5 done (step 6, the quickstart example, is in the other repo); live check passed. Builds on M1 (`DPOP_M1_PLAN.md`, done) and the findings in `spike/FINDINGS.md`.
 
 ## Scope
 
