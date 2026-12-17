@@ -68,7 +68,32 @@ Salesforce salesforce = provider.getApi(grant.getAccessToken(), grant.getInstanc
 - The library keeps nothing between runs: keys, tokens and nonces are yours to store. `DPoPBinding.of(privateKeyPkcs8, publicKeyX509)` rebuilds a binding from `privateKeyPkcs8()` and `publicKeyX509()`; treat the private key as a secret. Nonces are held in memory by default; pass a `DPoPNonceStore` to the `SalesforceOAuth2Client` constructor to share them.
 - Nonces come only from the token endpoint. REST calls are sent with the current nonce, and on `401 INVALID_AUTH_HEADER` the library fetches a new nonce and retries once with a new proof. Any other failure is reported as usual.
 - A Bearer call with a DPoP-bound token looks like an expired session (`INVALID_SESSION_ID`); do not refresh on that, check that the call is signed.
-- Only the client credentials flow is supported so far.
+- Authorization code, refresh and revoke are supported on the native `SalesforceOAuth2Client` (see below). The Spring Security adapter still covers client credentials only.
+
+#### Authorization code, refresh and revoke
+
+```java
+DPoPBinding binding = DPoPBinding.generate();   // made at login, kept with the session
+
+// 1. Send the user to Salesforce. PKCE is required, and the key's thumbprint is sent as dpop_jkt
+String url = client.buildAuthorizeUrl(redirectUri, "api refresh_token", state, pkceChallenge, binding);
+
+// 2. In the callback, exchange the code with the same key
+AccessGrant grant = client.exchangeForAccess(code, redirectUri, pkceVerifier, binding);
+
+// 3. Later, refresh through the coordinator
+DPoPRefreshCoordinator coordinator = new DPoPRefreshCoordinator(client, store);
+AccessGrant fresh = coordinator.refresh(sessionKey);
+
+// 4. On logout, revoke with a proof (the plain revokeToken(token) leaves a DPoP session alive)
+client.revokeToken(refreshToken, binding);
+```
+
+- Salesforce rotates the refresh token on every refresh and, after a short grace window, revokes the whole token family if the old one is replayed. `DPoPRefreshCoordinator` therefore saves the new refresh token **before** it returns the access token, and runs refreshes for one key one after the other. Its lock is per process only: with several instances, add your own lock (a database row lock, for instance) around `refresh`.
+- You supply a `DPoPRefreshStore` (`load`, `save`, `invalidate`) that keeps the refresh token, the key (`privateKeyPkcs8()` and `publicKeyX509()`) and the instance URL. `InMemoryDPoPRefreshStore` is for tests and demos only; encrypt real storage and never log the values.
+- If `save` fails after a successful refresh, `RotatedTokenNotPersistedException` carries the new grant: it is the only copy of the new refresh token.
+- On `invalid_grant` the coordinator invalidates the credential and throws `DPoPReauthorizationRequiredException`. Expiry, revocation and reuse after rotation look the same, so the user has to authorize again.
+- A refresh signed with a different key fails with `invalid_dpop_proof` and revokes nothing.
 
 #### With Spring Security (client credentials)
 
@@ -183,7 +208,7 @@ export SF_CLIENT_SECRET=...
 mvn -Dtest=LiveSalesforceCheck -Djacoco.skip=true -DfailIfNoSpecifiedTests=false test
 ```
 
-See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`, `SF_DPOP`). `SF_DPOP=true` runs only read-only DPoP checks with client credentials (native and Spring Security paths) instead of the Bearer checks (an app that requires DPoP refuses Bearer requests).
+See the class comment for the optional variables (`SF_API_VERSION`, `SF_ENABLE_WRITES`, `SF_APEX_PATH`, `SF_PAGING_OBJECT`, `SF_ALLOW_WRITES_IN_PRODUCTION`, `SF_DPOP`). `SF_DPOP=true` runs only read-only DPoP checks with client credentials (native and Spring Security paths) instead of the Bearer checks (an app that requires DPoP refuses Bearer requests). With `SF_DPOP_REFRESH_TOKEN` and `SF_DPOP_KEY` (`base64(private).base64(public)`) from a DPoP login done elsewhere, it also checks refresh rotation and revoke; that run uses the session up, so log in again for the next one.
 
 ## Releasing
 

@@ -49,7 +49,7 @@ The key for a login is created before the redirect, held with the PKCE verifier 
 
 1. Authorize URL: `dpop_jkt` equals the binding's thumbprint; PKCE required with a binding; the Bearer URL is unchanged.
 2. Code exchange: challenge, retry with nonce and new `jti`, `DPoP` token with refresh token; a Bearer response with a binding throws `DPoPException`; no proof header on the Bearer overload.
-3. Refresh: signed, rotated token returned; wrong key gives `invalid_dpop_proof` untouched; no proof case; stale nonce retried once.
+3. (done) Refresh: signed, rotated token returned; wrong key gives `invalid_dpop_proof` untouched; no proof case; stale nonce retried once.
 4. Revoke: proof and nonce sent, `200` empty; the old overload still sends none.
 5. Coordinator: refresh saves the rotated token before returning (order checked); two concurrent refreshes for one key run one after the other and the second uses the new token; different keys do not block each other; `save` failure surfaces the grant; `invalid_grant` invalidates and throws the re-authorization exception.
 6. **RTR replay:** after a rotation, the old token (mock returns `invalid_grant`) goes cleanly into re-authorization, and the coordinator does not retry it.
@@ -72,7 +72,7 @@ Apache header on every file; `mvn spotless:apply`; Javadoc with `doclint=all` on
 
 1. Client: `dpop_jkt` authorize URL, DPoP code exchange, DPoP refresh, DPoP revoke, `DPoPReauthorizationRequiredException`, and tests 1 to 4, 8.
 2. (done) SPI and coordinator: `DPoPRefreshStore`, `InMemoryDPoPRefreshStore`, `DPoPRefreshCoordinator`, `RotatedTokenNotPersistedException`, and tests 5 to 7.
-3. Live check refresh section, README and CLAUDE.md.
+3. (done) Live check refresh section, README and CLAUDE.md.
 4. Quickstart: native DPoP login, RTR fix, DPoP logout; run it live with a real login.
 
 ## Risks and open items

@@ -14,6 +14,7 @@
 package org.springframework.salesforce.live;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -62,6 +63,9 @@ import org.springframework.salesforce.api.Salesforce;
 import org.springframework.salesforce.api.SalesforceProfile;
 import org.springframework.salesforce.api.impl.SalesforceTemplate;
 import org.springframework.salesforce.connect.AccessGrant;
+import org.springframework.salesforce.connect.DPoPRefreshCoordinator;
+import org.springframework.salesforce.connect.DPoPRefreshStore;
+import org.springframework.salesforce.connect.InMemoryDPoPRefreshStore;
 import org.springframework.salesforce.connect.SalesforceOAuth2Client;
 import org.springframework.salesforce.connect.SalesforceServiceProvider;
 import org.springframework.salesforce.dpop.DPoPBinding;
@@ -123,6 +127,14 @@ import org.springframework.web.client.RestTemplate;
  *       every Bearer request, so this is the only mode that works against one. A supplied {@code
  *       SF_ACCESS_TOKEN} is not used, because it is not bound to a key this check holds. The Spring
  *       Security path ({@code SalesforceDPoP}) is checked too.
+ *   <li>{@code SF_DPOP_REFRESH_TOKEN} and {@code SF_DPOP_KEY} (optional, with {@code
+ *       SF_DPOP=true}): also check the authorization-code session through {@code
+ *       DPoPRefreshCoordinator}. The refresh token comes from a DPoP login done elsewhere (for
+ *       instance the quickstart); {@code SF_DPOP_KEY} is that login's key as {@code
+ *       base64(privateKeyPkcs8()) + "." + base64(publicKeyX509())}. {@code SF_CLIENT_ID} must be
+ *       the app of that login ({@code SF_CLIENT_SECRET} only if it has one). <b>This uses the token
+ *       up</b>: it refreshes twice (rotation), signs a call, then revokes the session, so log in
+ *       again for the next run. Neither value is ever printed.
  *   <li>{@code SF_APEX_PATH} (optional): an Apex REST path such as {@code /MyService/} to GET.
  *   <li>{@code SF_PAGING_OBJECT} (optional): an sObject with more than 2000 rows, to exercise
  *       paging (defaults to ObjectPermissions, then common objects). The query batch size check
@@ -184,6 +196,7 @@ public class LiveSalesforceCheck {
         authenticated = true;
         dpop();
         dpopSpring();
+        dpopRefresh();
       } else {
         authenticate();
         versionAndFloor();
@@ -1377,6 +1390,104 @@ public class LiveSalesforceCheck {
           }
           assertNotNull("a Bearer call with a bound token worked", refused);
           return "refused with " + refused.getClass().getSimpleName();
+        });
+  }
+
+  /**
+   * A DPoP authorization-code session, behind {@code SF_DPOP=true} and the two {@code
+   * SF_DPOP_REFRESH_TOKEN} / {@code SF_DPOP_KEY} variables: two refreshes through {@link
+   * DPoPRefreshCoordinator} (the second must use the token the first rotated to), a signed call,
+   * and a revoke that must end the session. It consumes the refresh token.
+   */
+  private void dpopRefresh() {
+    final String refreshToken = env("SF_DPOP_REFRESH_TOKEN");
+    final String keyText = env("SF_DPOP_KEY");
+    if (refreshToken == null || keyText == null) {
+      return;
+    }
+    secrets.add(refreshToken);
+    secrets.add(keyText);
+    final DPoPBinding[] binding = new DPoPBinding[1];
+    final SalesforceOAuth2Client[] oauth = new SalesforceOAuth2Client[1];
+    final DPoPRefreshStore store = new InMemoryDPoPRefreshStore();
+    final DPoPRefreshCoordinator[] coordinator = new DPoPRefreshCoordinator[1];
+    final AccessGrant[] grants = new AccessGrant[2];
+    optional(
+        "dpop refresh: first refresh rotates the token",
+        () -> {
+          String clientId = env("SF_CLIENT_ID");
+          String myDomain = trimSlash(env("SF_MY_DOMAIN_URL"));
+          if (clientId == null || myDomain == null) {
+            throw new Skip("needs SF_MY_DOMAIN_URL and SF_CLIENT_ID");
+          }
+          String[] parts = keyText.split("\\.");
+          if (parts.length != 2) {
+            throw new Skip("SF_DPOP_KEY must be base64(private).base64(public)");
+          }
+          binding[0] =
+              DPoPBinding.of(
+                  Base64.getDecoder().decode(parts[0]), Base64.getDecoder().decode(parts[1]));
+          oauth[0] =
+              new SalesforceServiceProvider(
+                      clientId,
+                      env("SF_CLIENT_SECRET"),
+                      myDomain + "/services/oauth2/authorize",
+                      myDomain + "/services/oauth2/token")
+                  .getOAuth2Client();
+          store.save("live", new DPoPRefreshStore.Credential(refreshToken, binding[0], myDomain));
+          coordinator[0] = new DPoPRefreshCoordinator(oauth[0], store);
+          grants[0] = coordinator[0].refresh("live");
+          secrets.add(grants[0].getAccessToken());
+          secrets.add(grants[0].getRefreshToken());
+          assertEquals("DPoP", grants[0].getTokenType());
+          assertNotEquals(
+              "refresh token was not rotated", refreshToken, grants[0].getRefreshToken());
+          assertEquals(
+              "rotated token not saved",
+              grants[0].getRefreshToken(),
+              store.load("live").refreshToken());
+          return "token_type DPoP; the rotated refresh token was saved first";
+        });
+    if (grants[0] == null) {
+      skip("dpop refresh: later steps", "the first refresh did not work");
+      return;
+    }
+    final String instance =
+        grants[0].getInstanceUrl() != null
+            ? grants[0].getInstanceUrl()
+            : trimSlash(env("SF_MY_DOMAIN_URL"));
+    rememberHost(instance);
+    optional(
+        "dpop refresh: a signed call with the refreshed token",
+        () -> {
+          SalesforceTemplate t =
+              new SalesforceTemplate(
+                  grants[0].getAccessToken(), instance, binding[0], oauth[0].dpopNonceProvider());
+          assertNotNull("DailyApiRequests", t.limitsOperations().getLimits().getDailyApiRequests());
+          return "limits succeeded with Authorization: DPoP";
+        });
+    optional(
+        "dpop refresh: a second refresh uses the rotated token",
+        () -> {
+          grants[1] = coordinator[0].refresh("live");
+          secrets.add(grants[1].getAccessToken());
+          secrets.add(grants[1].getRefreshToken());
+          assertNotEquals(grants[0].getRefreshToken(), grants[1].getRefreshToken());
+          return "rotated again; the store holds the newest token";
+        });
+    optional(
+        "dpop refresh: revoke ends the session",
+        () -> {
+          String latest = store.load("live").refreshToken();
+          oauth[0].revokeToken(latest, binding[0]);
+          try {
+            oauth[0].refreshAccess(latest, binding[0]);
+          } catch (Exception expected) {
+            return "revoked with a proof; a refresh afterwards is refused ("
+                + expected.getClass().getSimpleName()
+                + ")";
+          }
+          throw new AssertionError("the revoked refresh token still worked");
         });
   }
 
