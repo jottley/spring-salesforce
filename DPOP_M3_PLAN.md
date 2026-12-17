@@ -1,6 +1,6 @@
 # M3 plan: authorization code and refresh in the native client
 
-Status: approved (store and coordinator shape, re-authorization exception, quickstart as the live test); in progress. Builds on M1 and M2 (done) and the findings in `spike/FINDINGS.md` (authorization code, refresh, rotation and revoke were all checked live on 2026-12-01).
+Status: approved (store and coordinator shape, re-authorization exception, quickstart as the live test); done. Builds on M1 and M2 (done) and the findings in `spike/FINDINGS.md` (authorization code, refresh, rotation and revoke were all checked live on 2026-12-01).
 
 ## Scope
 
@@ -73,7 +73,7 @@ Apache header on every file; `mvn spotless:apply`; Javadoc with `doclint=all` on
 1. Client: `dpop_jkt` authorize URL, DPoP code exchange, DPoP refresh, DPoP revoke, `DPoPReauthorizationRequiredException`, and tests 1 to 4, 8.
 2. (done) SPI and coordinator: `DPoPRefreshStore`, `InMemoryDPoPRefreshStore`, `DPoPRefreshCoordinator`, `RotatedTokenNotPersistedException`, and tests 5 to 7.
 3. (done) Live check refresh section, README and CLAUDE.md.
-4. Quickstart: native DPoP login, RTR fix, DPoP logout; run it live with a real login.
+4. (done) Quickstart: native DPoP login, RTR fix, DPoP logout; run it live with a real login.
 
 ## Risks and open items
 
