@@ -126,6 +126,70 @@ public class SalesforceDPoP {
    */
   public Salesforce api(OAuth2AuthorizedClient client, String instanceUrl) {
     requireClient(client);
+    return build(
+        client,
+        instanceUrl,
+        bindings.forRegistration(client.getClientRegistration().getRegistrationId()));
+  }
+
+  /**
+   * Builds a {@link Salesforce} for a user's authorized client (authorization code), using the
+   * origin of the registration's token URI as the instance URL. The key is the one recorded for the
+   * client's refresh token, not a per-registration key.
+   *
+   * @param client the authorized client, with a DPoP access token and a refresh token
+   * @param tokenBindings where the key of each refresh token is recorded
+   * @return the API
+   * @throws DPoPException if the access token is not a DPoP token, the client has no refresh token,
+   *     or no key is recorded for it; nothing is sent unsigned
+   * @throws IllegalArgumentException if an argument is missing
+   */
+  public Salesforce userApi(OAuth2AuthorizedClient client, DPoPTokenBindings tokenBindings) {
+    requireClient(client);
+    String tokenUri = client.getClientRegistration().getProviderDetails().getTokenUri();
+    return userApi(client, tokenBindings, DPoPNonceStore.originOf(URI.create(tokenUri)));
+  }
+
+  /**
+   * Builds a {@link Salesforce} for a user's authorized client and instance URL.
+   *
+   * @param client the authorized client, with a DPoP access token and a refresh token
+   * @param tokenBindings where the key of each refresh token is recorded
+   * @param instanceUrl the instance URL, which must be a My Domain URL for DPoP
+   * @return the API
+   * @throws DPoPException if the access token is not a DPoP token, the client has no refresh token,
+   *     or no key is recorded for it
+   * @throws IllegalArgumentException if an argument is missing
+   */
+  public Salesforce userApi(
+      OAuth2AuthorizedClient client, DPoPTokenBindings tokenBindings, String instanceUrl) {
+    requireClient(client);
+    if (tokenBindings == null) {
+      throw new IllegalArgumentException("Token bindings are required");
+    }
+    if (client.getRefreshToken() == null) {
+      throw new DPoPException(
+          "The authorized client has no refresh token, so its DPoP key cannot be found."
+              + " Request the refresh_token scope.");
+    }
+    DPoPBinding binding = tokenBindings.find(client.getRefreshToken().getTokenValue());
+    if (binding == null) {
+      throw new DPoPException(
+          "No DPoP key is recorded for the client's refresh token; the user must log in again.");
+    }
+    return build(client, instanceUrl, binding);
+  }
+
+  /**
+   * Builds the API once the key is known.
+   *
+   * @param client the authorized client
+   * @param instanceUrl the instance URL
+   * @param binding the key the token is bound to
+   * @return the API
+   * @throws DPoPException if the access token is not a DPoP token
+   */
+  private Salesforce build(OAuth2AuthorizedClient client, String instanceUrl, DPoPBinding binding) {
     OAuth2AccessToken token = client.getAccessToken();
     if (!OAuth2AccessToken.TokenType.DPOP.equals(token.getTokenType())) {
       throw new DPoPException(
@@ -135,7 +199,6 @@ public class SalesforceDPoP {
     }
     ClientRegistration registration = client.getClientRegistration();
     String id = registration.getRegistrationId();
-    DPoPBinding binding = bindings.forRegistration(id);
     return new SalesforceTemplate(
         token.getTokenValue(),
         instanceUrl,

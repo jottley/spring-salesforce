@@ -51,8 +51,8 @@ New SPI `DPoPTokenBindings`: `save(String refreshToken, DPoPBinding)`, `@Nullabl
 
 1. (done) `DPoPTokenBindings`, `InMemoryDPoPTokenBindings`, `DPoPAuthorizationRequestCustomizer`, tests 1 and 8.
 2. (done) `DPoPAuthorizationCodeTokenResponseClient`, test 2.
-3. Refresh client with lock, authorized client service decorator, tests 3 to 6.
-4. `SalesforceDPoP` user variant, test 7.
+3. (done) `DPoPRefreshTokenTokenResponseClient` with lock, `DPoPOAuth2AuthorizedClientService` (removal only: keys are recorded by the two token clients), tests 3 to 6.
+4. (done) `SalesforceDPoP.userApi`, test 7.
 5. README, CLAUDE.md (local), live check (`SF_DPOP=true`, Spring authorization code needs a browser, so only the quickstart exercises it).
 6. Quickstart: a Spring Security `oauth2Login` DPoP registration beside the native one; run it live with a real login.
 
