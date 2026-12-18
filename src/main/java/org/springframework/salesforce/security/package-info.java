@@ -16,5 +16,25 @@
  *
  * <p>This package is the only one that uses Spring Security types, and Spring Security is an
  * optional dependency of this library. Applications that do not use it never load these classes.
+ *
+ * <p>Spring Security has no client-side DPoP, so these classes add it:
+ *
+ * <ul>
+ *   <li>Client credentials: {@link
+ *       org.springframework.salesforce.security.DPoPClientCredentialsTokenResponseClient} with
+ *       {@link org.springframework.salesforce.security.DPoPBindings}.
+ *   <li>User login: {@link
+ *       org.springframework.salesforce.security.DPoPAuthorizationRequestCustomizer} (a key per
+ *       login), {@link
+ *       org.springframework.salesforce.security.DPoPAuthorizationCodeTokenResponseClient} and
+ *       {@link org.springframework.salesforce.security.DPoPRefreshTokenTokenResponseClient}, with
+ *       the key found by refresh token through {@link
+ *       org.springframework.salesforce.security.DPoPTokenBindings}.
+ *   <li>Calls: {@link org.springframework.salesforce.security.SalesforceDPoP} builds a signed
+ *       {@code Salesforce} from an authorized client.
+ * </ul>
+ *
+ * <p>The in-memory binding stores are for tests and demos; persist keys yourself and never log
+ * them.
  */
 package org.springframework.salesforce.security;

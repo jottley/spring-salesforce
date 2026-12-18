@@ -87,7 +87,7 @@ No conversion helper is planned because none is possible.
 3. No-secrets sweep and debug logging, test 2. Done: `DPoPNoSecretsTest` drives every flow with planted values. It also found that logging was a no-op in this build (httpclient5 pulls slf4j-api 1.7, which Logback 1.5 cannot bind to); the pom now manages slf4j-api to 2.0.17. Consumers resolve their own slf4j-api.
 4. (dropped) Gateway guard and bogus-token probe. Experiments with a live session showed that an altered token gets `unknown_error` before anything else (no probe possible), and that refresh works through `login.salesforce.com` (nothing to guard). See `spike/FINDINGS.md`.
 5. Experiments with a live session done (concurrent refresh, gateway, revoke nonce, altered token; the grace window was measured earlier and not repeated). Experiment 6 done on a throwaway app: Bearer grants die at once and cannot be bound; the legacy message (test 5) is in the coordinator and the Spring refresh client.
-6. Docs and moving the working notes.
+6. (done) Docs and moving the working notes: README "DPoP guide" (checklist, troubleshooting table, keys and rotation, migration, observer with a Micrometer snippet), `package-info` for `dpop`, `security` and `connect`, and the notes and spike moved to `docs/dpop/` with an index.
 7. Release preparation and the quickstart bump.
 
 ## Decisions for you

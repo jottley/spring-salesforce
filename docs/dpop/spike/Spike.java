@@ -63,8 +63,8 @@ import java.util.regex.Pattern;
 import com.sun.net.httpserver.HttpServer;
 
 /**
- * Phase 0 DPoP spike against a real Salesforce org. JDK only; run with {@code java spike/Spike.java
- * <command> [flags]}. See spike/README.md. Tokens, proofs and secrets are never printed or logged.
+ * Phase 0 DPoP spike against a real Salesforce org. JDK only; run with {@code java docs/dpop/spike/Spike.java
+ * <command> [flags]}. See docs/dpop/spike/README.md. Tokens, proofs and secrets are never printed or logged.
  */
 public class Spike {
 
@@ -75,7 +75,7 @@ public class Spike {
   static final String APEX_PATH = env("SF_APEX_PATH", "");
   static final String REDIRECT = env("SF_REDIRECT_URI", "http://localhost:8080/login/oauth2/code/salesforce");
   static final String TOKEN_URL = LOGIN + "/services/oauth2/token";
-  static final Path OUT = Paths.get("spike/out");
+  static final Path OUT = Paths.get("docs/dpop/spike/out");
   static final Path STATE = OUT.resolve("state.properties");
   static final HttpClient HTTP =
       HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();

@@ -124,7 +124,7 @@ Sources: "OAuth 2.0 DPoP Guide", "OAuth 2.0 DPoP Supported Flows and Endpoints",
 
 ## M5 probes with made-up tokens (2026-12-17, no session)
 
-`java spike/Spike.java m5probe` sent a made-up `refresh_token` and a made-up `code` (a random string, not shaped like a real token) to the My Domain and `login.salesforce.com` token endpoints, with and without a client secret, with no proof, with a proof without a nonce and with a proof carrying a valid nonce.
+`java docs/dpop/spike/Spike.java m5probe` sent a made-up `refresh_token` and a made-up `code` (a random string, not shaped like a real token) to the My Domain and `login.salesforce.com` token endpoints, with and without a client secret, with no proof, with a proof without a nonce and with a proof carrying a valid nonce.
 
 | Case | Result |
 |---|---|
@@ -139,7 +139,7 @@ What it tells us:
 
 ## M5 probes with a live session (2026-12-18)
 
-`java spike/Spike.java auth jkt`, then `m5live altered concurrent`, `m5live gateway`, `m5live revoke`.
+`java docs/dpop/spike/Spike.java auth jkt`, then `m5live altered concurrent`, `m5live gateway`, `m5live revoke`.
 
 | Experiment | Result |
 |---|---|

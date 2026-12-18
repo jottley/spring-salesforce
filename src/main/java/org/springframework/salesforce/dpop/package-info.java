@@ -19,6 +19,21 @@
  * org.springframework.salesforce.dpop.DPoPProofFactory} builds the proofs. This library does not
  * store keys, tokens or nonces: you decide where they live and pass them in.
  *
- * <p>Salesforce requires a My Domain URL for DPoP.
+ * <p>The pieces:
+ *
+ * <ul>
+ *   <li>Nonces: {@link org.springframework.salesforce.dpop.DPoPNonceStore} keeps them by origin and
+ *       key; {@link org.springframework.salesforce.dpop.DPoPTokenRequestInterceptor} answers a
+ *       token endpoint challenge with one retry; {@link
+ *       org.springframework.salesforce.dpop.DPoPClientHttpRequestInterceptor} signs REST calls and
+ *       retries once after a refresh from a {@link
+ *       org.springframework.salesforce.dpop.DPoPNonceProvider}.
+ *   <li>Observation: {@link org.springframework.salesforce.dpop.DPoPObserver} reports nonce
+ *       challenges, refreshes, missing keys and failures, never a token, key, proof or nonce.
+ *   <li>Failures: {@link org.springframework.salesforce.dpop.DPoPException} for a request that
+ *       would otherwise fall back to Bearer or send something unsigned.
+ * </ul>
+ *
+ * <p>Salesforce requires a My Domain URL for DPoP. See the DPoP guide in the project README.
  */
 package org.springframework.salesforce.dpop;

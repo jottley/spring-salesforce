@@ -145,6 +145,62 @@ Salesforce salesforce = new SalesforceDPoP(new InMemoryDPoPBindings(), nonces).u
 - `invalid_grant` (not the IP restriction variant) forgets the key and surfaces Spring's `OAuth2AuthorizationException`: send the user back through login.
 - Spring saves the refreshed client after the provider returns, so a crash in between can lose the rotated refresh token. The native `DPoPRefreshCoordinator` saves first and avoids this.
 
+#### DPoP guide
+
+**Setup checklist** (Salesforce app, then code)
+
+1. Use a My Domain URL for the token and instance hosts. Client credentials requires it; refresh and revoke also work through `login.salesforce.com`.
+2. In the External Client App: turn on DPoP (and "Require DPoP" when you are ready: it cannot be turned off again), the flows you use, the `api` scope, and `refresh_token` for user logins. Require PKCE and refresh token rotation too: from 30 March 2027 new installs need rotation, PKCE and one proof-of-possession control.
+3. Pick the path: client credentials (native `clientCredentialsAccess(scope, binding)` or Spring `DPoPClientCredentialsTokenResponseClient`), or a user login (native `buildAuthorizeUrl` and `exchangeForAccess` with a binding, or the Spring classes above). Use `oauth2Client`, not `oauth2Login`: login calls userinfo with a Bearer header, which a bound token refuses.
+4. Decide where keys live (below), and give refresh tokens the same care as the keys.
+
+**Troubleshooting**
+
+| You see | It means | Do |
+|---|---|---|
+| `INVALID_SESSION_ID` on REST | A Bearer call with a bound token, or a dead session. It looks like expiry. | Check the call is signed; do not refresh because of it |
+| `401 INVALID_AUTH_HEADER` on REST | Any proof defect: stale nonce, wrong key, bad `ath`, reused `jti`. The library refreshes the nonce and retries once. | If it persists after the retry (`DPoPFailure.REJECTED_AFTER_RETRY`), check the key matches the token and the clock is within a minute |
+| `400 use_dpop_nonce` | The token endpoint wants a nonce. Handled by the library with one retry; revoke answers form-encoded but is handled too. | Nothing, unless it repeats |
+| `400 invalid_grant` on refresh | Expired, revoked or reused after rotation (Salesforce does not say which) | `DPoPReauthorizationRequiredException` or `OAuth2AuthorizationException`: send the user through login |
+| `400 invalid_request`, "cannot bind an already unbound refresh token" | The grant was issued as Bearer before DPoP was required; it cannot be converted | Reported as "the stored grant predates DPoP": the user logs in again |
+| `400 invalid_request`, "app requires proof of possession" | A Bearer request to a DPoP-required app | Send a proof; use a DPoP-aware method |
+| `400 concurrent_request` on refresh | Two refreshes of one token ran at once; one wins | In one process the library serializes them. Across instances add your own lock, or retry after a moment. It is not a reason to log in again |
+| `400 unknown_error`, "retry your request" | Salesforce does not recognise the token or code at all | Check the value; made-up or altered tokens always give this |
+| `DPoPException`, "token type Bearer" | A proof was sent but the app issued a Bearer token | Enable DPoP on the app; the token is not used |
+
+**Keys and rotation**
+
+- The private key is a credential. Encrypt it at rest with the refresh token it belongs to, never log it, and keep it out of URLs, cookies and responses. The library persists nothing; the `InMemory*` classes are for tests and demos.
+- A new key means a new token: losing a key means the user logs in again. There is no way to move a token to another key.
+- Rotation: store the new refresh token before you use the new access token (the native coordinator does this for you), and never retry with the old one.
+- Keep the host clock within about a minute: proofs carry the send time.
+
+**Migrating from Bearer**
+
+Salesforce stops honouring existing Bearer grants the moment "Require DPoP" is on (REST gives `INVALID_SESSION_ID`, refresh gives the `unbound refresh token` error above), and a grant cannot be converted. So:
+
+1. Keep your Bearer path working and add the DPoP path next to it (the quickstart has both).
+2. Turn "Require DPoP" on only when you are ready for every user to log in again; with it off, DPoP is optional per login.
+3. On "the stored grant predates DPoP", send the user through the DPoP login. Then drop the Bearer path.
+
+**Watching it work (`DPoPObserver`)**
+
+An optional hook with no dependencies. Every method is a no-op by default and none receives a token, key, proof or nonce, only an origin or an enum: `nonceChallenge(origin)`, `restNonceRefreshed(origin)`, `tokenRefreshed()`, `bindingMissing()`, `reauthorizationRequired()`, `failure(DPoPFailure)`. Set it with `SalesforceOAuth2Client.setDPoPObserver`, or through the constructors of `SalesforceDPoP` and the three Spring token clients. An observer that throws is ignored. Debug logging uses the same rule: events and exception classes, never values.
+
+```java
+// A Micrometer bridge, in your application
+DPoPObserver observer = new DPoPObserver() {
+  public void nonceChallenge(String origin) { registry.counter("dpop.nonce.challenge").increment(); }
+  public void restNonceRefreshed(String origin) { registry.counter("dpop.nonce.rest.refresh").increment(); }
+  public void tokenRefreshed() { registry.counter("dpop.token.refresh").increment(); }
+  public void reauthorizationRequired() { registry.counter("dpop.reauthorization").increment(); }
+  public void failure(DPoPFailure kind) { registry.counter("dpop.failure", "kind", kind.name()).increment(); }
+};
+client.setDPoPObserver(observer);
+```
+
+The design notes and the live findings behind this are in [docs/dpop](docs/dpop/README.md).
+
 ## Maven
 To include in your Maven project, use the following repository and dependency
 
