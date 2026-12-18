@@ -13,6 +13,7 @@
  */
 package org.springframework.salesforce.api.impl;
 
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +47,7 @@ public class LimitsOperationsTemplate extends AbstractSalesForceOperations<Sales
   private record Usage(int used, int max) {}
 
   /** The most recent usage, replaced as a whole so used and max stay consistent. */
-  private volatile Usage currentUsage = new Usage(0, 0);
+  private final AtomicReference<Usage> currentUsage = new AtomicReference<>(new Usage(0, 0));
 
   /** Key of the daily API usage entry within the {@code Sforce-Limit-Info} header. */
   private static final String API_USAGE = "api-usage";
@@ -81,7 +82,7 @@ public class LimitsOperationsTemplate extends AbstractSalesForceOperations<Sales
    */
   @Override
   public int getDailyApiLimit() {
-    return currentUsage.max();
+    return currentUsage.get().max();
   }
 
   /**
@@ -92,7 +93,7 @@ public class LimitsOperationsTemplate extends AbstractSalesForceOperations<Sales
    */
   @Override
   public int getDailyApiUsed() {
-    return currentUsage.used();
+    return currentUsage.get().used();
   }
 
   /**
@@ -134,8 +135,8 @@ public class LimitsOperationsTemplate extends AbstractSalesForceOperations<Sales
       if (parts.length != 2) {
         throw new NumberFormatException("expected used/max");
       }
-      this.currentUsage =
-          new Usage(Integer.parseInt(parts[0].trim()), Integer.parseInt(parts[1].trim()));
+      this.currentUsage.set(
+          new Usage(Integer.parseInt(parts[0].trim()), Integer.parseInt(parts[1].trim())));
     } catch (NumberFormatException e) {
       logger.debug("Ignoring unparseable Sforce-Limit-Info header: {}", limitInfo);
     }

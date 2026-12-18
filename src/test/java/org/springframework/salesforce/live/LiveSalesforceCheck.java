@@ -14,6 +14,7 @@
 package org.springframework.salesforce.live;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -51,6 +52,7 @@ import org.springframework.salesforce.api.InvalidSalesforceApiVersionException;
 import org.springframework.salesforce.api.LimitResult;
 import org.springframework.salesforce.api.LimitsResults;
 import org.springframework.salesforce.api.PickListEntry;
+import org.springframework.salesforce.api.QueryOperations;
 import org.springframework.salesforce.api.QueryResult;
 import org.springframework.salesforce.api.RecordTypeInfo;
 import org.springframework.salesforce.api.Relationship;
@@ -61,8 +63,29 @@ import org.springframework.salesforce.api.Salesforce;
 import org.springframework.salesforce.api.SalesforceProfile;
 import org.springframework.salesforce.api.impl.SalesforceTemplate;
 import org.springframework.salesforce.connect.AccessGrant;
+import org.springframework.salesforce.connect.DPoPRefreshCoordinator;
+import org.springframework.salesforce.connect.DPoPRefreshStore;
+import org.springframework.salesforce.connect.InMemoryDPoPRefreshStore;
 import org.springframework.salesforce.connect.SalesforceOAuth2Client;
 import org.springframework.salesforce.connect.SalesforceServiceProvider;
+import org.springframework.salesforce.dpop.DPoPBinding;
+import org.springframework.salesforce.dpop.DPoPNonceProvider;
+import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.InMemoryDPoPNonceStore;
+import org.springframework.salesforce.security.DPoPBindings;
+import org.springframework.salesforce.security.DPoPClientCredentialsTokenResponseClient;
+import org.springframework.salesforce.security.InMemoryDPoPBindings;
+import org.springframework.salesforce.security.SalesforceDPoP;
+import org.springframework.security.oauth2.client.AuthorizedClientServiceOAuth2AuthorizedClientManager;
+import org.springframework.security.oauth2.client.InMemoryOAuth2AuthorizedClientService;
+import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClientProviderBuilder;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
+import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.core.OAuth2AccessToken;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
@@ -98,9 +121,24 @@ import org.springframework.web.client.RestTemplate;
  *       org ({@code Organization.IsSandbox} and {@code OrganizationType}) and skips writes for
  *       anything else, or if it cannot tell. Set {@code SF_ALLOW_WRITES_IN_PRODUCTION=true} to
  *       override that.
+ *   <li>{@code SF_DPOP=true} (optional): run only the DPoP checks, with the client credentials
+ *       flow, instead of the Bearer checks. It needs {@code SF_MY_DOMAIN_URL}, {@code SF_CLIENT_ID}
+ *       and {@code SF_CLIENT_SECRET}; the checks are reads only. An app that requires DPoP refuses
+ *       every Bearer request, so this is the only mode that works against one. A supplied {@code
+ *       SF_ACCESS_TOKEN} is not used, because it is not bound to a key this check holds. The Spring
+ *       Security path ({@code SalesforceDPoP}) is checked too.
+ *   <li>{@code SF_DPOP_REFRESH_TOKEN} and {@code SF_DPOP_KEY} (optional, with {@code
+ *       SF_DPOP=true}): also check the authorization-code session through {@code
+ *       DPoPRefreshCoordinator}. The refresh token comes from a DPoP login done elsewhere (for
+ *       instance the quickstart); {@code SF_DPOP_KEY} is that login's key as {@code
+ *       base64(privateKeyPkcs8()) + "." + base64(publicKeyX509())}. {@code SF_CLIENT_ID} must be
+ *       the app of that login ({@code SF_CLIENT_SECRET} only if it has one). <b>This uses the token
+ *       up</b>: it refreshes twice (rotation), signs a call, then revokes the session, so log in
+ *       again for the next run. Neither value is ever printed.
  *   <li>{@code SF_APEX_PATH} (optional): an Apex REST path such as {@code /MyService/} to GET.
  *   <li>{@code SF_PAGING_OBJECT} (optional): an sObject with more than 2000 rows, to exercise
- *       paging (defaults to ObjectPermissions, then common objects).
+ *       paging (defaults to ObjectPermissions, then common objects). The query batch size check
+ *       uses the same object, or the first one with more than 200 rows.
  * </ul>
  *
  * Tokens, secrets and the org's host name are never printed; the report masks them.
@@ -153,14 +191,22 @@ public class LiveSalesforceCheck {
             + "to run the live check; see the class comment.",
         haveCredentials());
     try {
-      authenticate();
-      versionAndFloor();
-      metadata();
-      dataAccess();
-      searchAcrossVersions();
-      limitsAndRecent();
-      optionalFeatures();
-      writes();
+      if (dpopOnly()) {
+        // An app that requires DPoP refuses every Bearer request, so the Bearer steps cannot run
+        authenticated = true;
+        dpop();
+        dpopSpring();
+        dpopRefresh();
+      } else {
+        authenticate();
+        versionAndFloor();
+        metadata();
+        dataAccess();
+        searchAcrossVersions();
+        limitsAndRecent();
+        optionalFeatures();
+        writes();
+      }
     } finally {
       runCleanup();
       // After the cleanup, because the token it revokes may be the one the run used
@@ -234,7 +280,7 @@ public class LiveSalesforceCheck {
    * because the client credentials flow may hand back the token the run itself used.
    */
   private void revocation() {
-    if (!authenticated) {
+    if (!authenticated || dpopOnly()) {
       return;
     }
     optional(
@@ -570,6 +616,107 @@ public class LiveSalesforceCheck {
               "no candidate object has between 2001 and 50000 rows ("
                   + String.join("; ", notes)
                   + "); set SF_PAGING_OBJECT to test paging");
+        });
+    core(
+        "query batch size outside 200 to 2000 is rejected before any request",
+        () -> {
+          QueryOperations queries = api.queryOperations();
+          for (int batchSize : new int[] {-1, 0, 199, 2001}) {
+            try {
+              queries.query("SELECT Id FROM Account", batchSize);
+            } catch (IllegalArgumentException expected) {
+              continue;
+            }
+            throw new AssertionError("batch size " + batchSize + " was not rejected");
+          }
+          return "-1, 0, 199 and 2001 were rejected";
+        });
+    core(
+        "query with a batch size returns pages of that size",
+        () -> {
+          Map.Entry<String, Integer> found = objectWithMoreThan(200);
+          if (found == null) {
+            throw new Skip(
+                "no candidate object has more than 200 rows; set SF_PAGING_OBJECT to test batch"
+                    + " sizes");
+          }
+          String object = found.getKey();
+          int count = found.getValue();
+          String soql = "SELECT Id FROM " + object;
+          List<String> sizes = new ArrayList<>();
+          List<String> adjusted = new ArrayList<>();
+          for (int batchSize : new int[] {200, 500, 2000}) {
+            if (batchSize != 200 && count <= batchSize) {
+              continue; // a page of this size would just hold every row
+            }
+            QueryResult page = api.queryOperations().query(soql, batchSize);
+            int expected = Math.min(batchSize, count);
+            int actual = page.getRecords().size();
+            // Salesforce may use a smaller batch than asked for, but never a larger one. A page
+            // larger than requested means the header was ignored.
+            assertTrue(
+                "asked for " + batchSize + " rows but the first page held " + actual,
+                actual <= batchSize);
+            if (actual != expected) {
+              adjusted.add(batchSize + " -> " + actual);
+            }
+            if (actual < count) {
+              assertTrue(
+                  "batch size " + batchSize + " left rows but there is no nextRecordsUrl",
+                  page.getNextRecordsUrl() != null && !page.getNextRecordsUrl().isEmpty());
+            }
+            sizes.add(batchSize + " -> " + actual);
+          }
+          if (!adjusted.isEmpty()) {
+            throw new Warn(
+                object
+                    + " ("
+                    + count
+                    + " rows): Salesforce used a smaller first page than asked for ("
+                    + String.join(", ", adjusted)
+                    + "); that is allowed, but check it is not the header being ignored");
+          }
+          return object
+              + " ("
+              + count
+              + " rows), first page size by batch size: "
+              + String.join(", ", sizes);
+        });
+    core(
+        "query with a batch size on the queryAll resource, and the page after it keeps the size",
+        () -> {
+          Map.Entry<String, Integer> found = objectWithMoreThan(200);
+          if (found == null) {
+            throw new Skip(
+                "no candidate object has more than 200 rows; set SF_PAGING_OBJECT to test batch"
+                    + " sizes");
+          }
+          String soql = "SELECT Id FROM " + found.getKey();
+          QueryResult first = api.queryOperations().query(soql, true, 200);
+          assertTrue(
+              "queryAll resource first page held " + first.getRecords().size() + ", asked for 200",
+              first.getRecords().size() <= 200 && !first.getRecords().isEmpty());
+          assertTrue(
+              "no nextRecordsUrl after a 200-row page of more than 200 rows",
+              first.getNextRecordsUrl() != null && !first.getNextRecordsUrl().isEmpty());
+          // nextPage with the same batch size, so the later page must not be larger
+          QueryResult second = api.queryOperations().nextPage(first.getNextRecordsUrl(), 200);
+          assertTrue("the second page was empty", !second.getRecords().isEmpty());
+          assertTrue(
+              "nextPage(url, 200) returned "
+                  + second.getRecords().size()
+                  + " rows after a 200-row batch size",
+              second.getRecords().size() <= 200);
+          // nextPage(String) sends no batch size: this shows Salesforce's default for the same page
+          QueryResult plain = api.queryOperations().nextPage(first.getNextRecordsUrl());
+          return found.getKey()
+              + ": queryAll resource first page "
+              + first.getRecords().size()
+              + " rows (asked for 200); nextPage(url, 200) kept it: "
+              + second.getRecords().size()
+              + " rows; nextPage(String), with no batch size, held "
+              + plain.getRecords().size()
+              + " rows";
         });
     core(
         "search",
@@ -1160,6 +1307,272 @@ public class LiveSalesforceCheck {
     return false;
   }
 
+  /**
+   * DPoP with the client credentials flow, behind {@code SF_DPOP=true}: a bound token, REST calls
+   * signed through {@link SalesforceTemplate}, recovery from a stale nonce, and the refusal of a
+   * Bearer call with the bound token. Reads only.
+   */
+  private void dpop() {
+    if (!dpopOnly() || !authenticated) {
+      return;
+    }
+    final DPoPBinding binding = DPoPBinding.generate();
+    final String[] token = new String[1];
+    final String[] instance = new String[1];
+    final SalesforceOAuth2Client[] oauth = new SalesforceOAuth2Client[1];
+    optional(
+        "dpop: client credentials token is DPoP-bound",
+        () -> {
+          String clientId = env("SF_CLIENT_ID");
+          String clientSecret = env("SF_CLIENT_SECRET");
+          String myDomain = trimSlash(env("SF_MY_DOMAIN_URL"));
+          if (clientId == null || clientSecret == null || myDomain == null) {
+            throw new Skip("needs SF_MY_DOMAIN_URL, SF_CLIENT_ID and SF_CLIENT_SECRET");
+          }
+          oauth[0] =
+              new SalesforceServiceProvider(
+                      clientId,
+                      clientSecret,
+                      myDomain + "/services/oauth2/authorize",
+                      myDomain + "/services/oauth2/token")
+                  .getOAuth2Client();
+          AccessGrant grant = oauth[0].clientCredentialsAccess(env("SF_SCOPE"), binding);
+          token[0] = grant.getAccessToken();
+          secrets.add(token[0]);
+          instance[0] = grant.getInstanceUrl() != null ? grant.getInstanceUrl() : myDomain;
+          rememberHost(instance[0]);
+          assertEquals("DPoP", grant.getTokenType());
+          return "token_type DPoP";
+        });
+    if (token[0] == null) {
+      skip("dpop: REST calls", "no DPoP token");
+      return;
+    }
+    DPoPNonceProvider real = oauth[0].dpopNonceProvider();
+    optional(
+        "dpop: REST calls are signed",
+        () -> {
+          SalesforceTemplate t = new SalesforceTemplate(token[0], instance[0], binding, real);
+          LimitsResults limits = t.limitsOperations().getLimits();
+          assertNotNull("DailyApiRequests", limits.getDailyApiRequests());
+          QueryResult q = t.queryOperations().query("SELECT Id FROM Organization");
+          assertTrue("no organization row", q.getTotalSize() > 0);
+          return "limits and a query succeeded with Authorization: DPoP";
+        });
+    optional(
+        "dpop: a stale nonce is recovered from",
+        () -> {
+          DPoPNonceProvider stale =
+              new DPoPNonceProvider() {
+                @Override
+                public String current(URI uri, DPoPBinding b) {
+                  return "stale-nonce";
+                }
+
+                @Override
+                public String refresh(URI uri, DPoPBinding b) {
+                  return real.refresh(uri, b);
+                }
+              };
+          SalesforceTemplate t = new SalesforceTemplate(token[0], instance[0], binding, stale);
+          t.limitsOperations().getLimits();
+          return "a call with a bogus nonce succeeded after one nonce lookup and retry";
+        });
+    optional(
+        "dpop: Bearer with a bound token is refused",
+        () -> {
+          SalesforceTemplate t = new SalesforceTemplate(token[0], instance[0]);
+          Exception refused = null;
+          try {
+            t.limitsOperations().getLimits();
+          } catch (Exception e) {
+            refused = e;
+          }
+          assertNotNull("a Bearer call with a bound token worked", refused);
+          return "refused with " + refused.getClass().getSimpleName();
+        });
+  }
+
+  /**
+   * A DPoP authorization-code session, behind {@code SF_DPOP=true} and the two {@code
+   * SF_DPOP_REFRESH_TOKEN} / {@code SF_DPOP_KEY} variables: two refreshes through {@link
+   * DPoPRefreshCoordinator} (the second must use the token the first rotated to), a signed call,
+   * and a revoke that must end the session. It consumes the refresh token.
+   */
+  private void dpopRefresh() {
+    final String refreshToken = env("SF_DPOP_REFRESH_TOKEN");
+    final String keyText = env("SF_DPOP_KEY");
+    if (refreshToken == null || keyText == null) {
+      return;
+    }
+    secrets.add(refreshToken);
+    secrets.add(keyText);
+    final DPoPBinding[] binding = new DPoPBinding[1];
+    final SalesforceOAuth2Client[] oauth = new SalesforceOAuth2Client[1];
+    final DPoPRefreshStore store = new InMemoryDPoPRefreshStore();
+    final DPoPRefreshCoordinator[] coordinator = new DPoPRefreshCoordinator[1];
+    final AccessGrant[] grants = new AccessGrant[2];
+    optional(
+        "dpop refresh: first refresh rotates the token",
+        () -> {
+          String clientId = env("SF_CLIENT_ID");
+          String myDomain = trimSlash(env("SF_MY_DOMAIN_URL"));
+          if (clientId == null || myDomain == null) {
+            throw new Skip("needs SF_MY_DOMAIN_URL and SF_CLIENT_ID");
+          }
+          String[] parts = keyText.split("\\.");
+          if (parts.length != 2) {
+            throw new Skip("SF_DPOP_KEY must be base64(private).base64(public)");
+          }
+          binding[0] =
+              DPoPBinding.of(
+                  Base64.getDecoder().decode(parts[0]), Base64.getDecoder().decode(parts[1]));
+          oauth[0] =
+              new SalesforceServiceProvider(
+                      clientId,
+                      env("SF_CLIENT_SECRET"),
+                      myDomain + "/services/oauth2/authorize",
+                      myDomain + "/services/oauth2/token")
+                  .getOAuth2Client();
+          store.save("live", new DPoPRefreshStore.Credential(refreshToken, binding[0], myDomain));
+          coordinator[0] = new DPoPRefreshCoordinator(oauth[0], store);
+          grants[0] = coordinator[0].refresh("live");
+          secrets.add(grants[0].getAccessToken());
+          secrets.add(grants[0].getRefreshToken());
+          assertEquals("DPoP", grants[0].getTokenType());
+          assertNotEquals(
+              "refresh token was not rotated", refreshToken, grants[0].getRefreshToken());
+          assertEquals(
+              "rotated token not saved",
+              grants[0].getRefreshToken(),
+              store.load("live").refreshToken());
+          return "token_type DPoP; the rotated refresh token was saved first";
+        });
+    if (grants[0] == null) {
+      skip("dpop refresh: later steps", "the first refresh did not work");
+      return;
+    }
+    final String instance =
+        grants[0].getInstanceUrl() != null
+            ? grants[0].getInstanceUrl()
+            : trimSlash(env("SF_MY_DOMAIN_URL"));
+    rememberHost(instance);
+    optional(
+        "dpop refresh: a signed call with the refreshed token",
+        () -> {
+          SalesforceTemplate t =
+              new SalesforceTemplate(
+                  grants[0].getAccessToken(), instance, binding[0], oauth[0].dpopNonceProvider());
+          assertNotNull("DailyApiRequests", t.limitsOperations().getLimits().getDailyApiRequests());
+          return "limits succeeded with Authorization: DPoP";
+        });
+    optional(
+        "dpop refresh: a second refresh uses the rotated token",
+        () -> {
+          grants[1] = coordinator[0].refresh("live");
+          secrets.add(grants[1].getAccessToken());
+          secrets.add(grants[1].getRefreshToken());
+          assertNotEquals(grants[0].getRefreshToken(), grants[1].getRefreshToken());
+          return "rotated again; the store holds the newest token";
+        });
+    optional(
+        "dpop refresh: revoke ends the session",
+        () -> {
+          String latest = store.load("live").refreshToken();
+          oauth[0].revokeToken(latest, binding[0]);
+          try {
+            oauth[0].refreshAccess(latest, binding[0]);
+          } catch (Exception expected) {
+            return "revoked with a proof; a refresh afterwards is refused ("
+                + expected.getClass().getSimpleName()
+                + ")";
+          }
+          throw new AssertionError("the revoked refresh token still worked");
+        });
+  }
+
+  /**
+   * DPoP through Spring Security's client credentials grant, behind {@code SF_DPOP=true}: the token
+   * from {@link DPoPClientCredentialsTokenResponseClient} through an {@code
+   * OAuth2AuthorizedClientManager}, REST calls from {@link SalesforceDPoP} (the instance URL is the
+   * token URI's origin), and a nonce lookup with the client secret sent in the form. Reads only.
+   */
+  private void dpopSpring() {
+    if (!dpopOnly()) {
+      return;
+    }
+    final DPoPBindings bindings = new InMemoryDPoPBindings();
+    final DPoPNonceStore nonces = new InMemoryDPoPNonceStore();
+    final OAuth2AuthorizedClient[] authorized = new OAuth2AuthorizedClient[1];
+    final ClientRegistration[] registration = new ClientRegistration[1];
+    optional(
+        "dpop spring: client credentials token is DPoP-bound",
+        () -> {
+          String clientId = env("SF_CLIENT_ID");
+          String clientSecret = env("SF_CLIENT_SECRET");
+          String myDomain = trimSlash(env("SF_MY_DOMAIN_URL"));
+          if (clientId == null || clientSecret == null || myDomain == null) {
+            throw new Skip("needs SF_MY_DOMAIN_URL, SF_CLIENT_ID and SF_CLIENT_SECRET");
+          }
+          ClientRegistration.Builder builder =
+              ClientRegistration.withRegistrationId("salesforce")
+                  .clientId(clientId)
+                  .clientSecret(clientSecret)
+                  .authorizationGrantType(AuthorizationGrantType.CLIENT_CREDENTIALS)
+                  .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
+                  .tokenUri(myDomain + "/services/oauth2/token");
+          if (env("SF_SCOPE") != null) {
+            builder.scope(env("SF_SCOPE").split("[ ,]+"));
+          }
+          registration[0] = builder.build();
+          InMemoryClientRegistrationRepository repository =
+              new InMemoryClientRegistrationRepository(registration[0]);
+          AuthorizedClientServiceOAuth2AuthorizedClientManager manager =
+              new AuthorizedClientServiceOAuth2AuthorizedClientManager(
+                  repository, new InMemoryOAuth2AuthorizedClientService(repository));
+          manager.setAuthorizedClientProvider(
+              OAuth2AuthorizedClientProviderBuilder.builder()
+                  .clientCredentials(
+                      c ->
+                          c.accessTokenResponseClient(
+                              new DPoPClientCredentialsTokenResponseClient(bindings, nonces)))
+                  .build());
+          authorized[0] =
+              manager.authorize(
+                  OAuth2AuthorizeRequest.withClientRegistrationId("salesforce")
+                      .principal("live-check")
+                      .build());
+          assertNotNull("no authorized client", authorized[0]);
+          secrets.add(authorized[0].getAccessToken().getTokenValue());
+          assertEquals(
+              OAuth2AccessToken.TokenType.DPOP, authorized[0].getAccessToken().getTokenType());
+          return "token type DPoP through OAuth2AuthorizedClientManager";
+        });
+    if (authorized[0] == null) {
+      skip("dpop spring: REST calls", "no DPoP token");
+      return;
+    }
+    optional(
+        "dpop spring: REST calls are signed",
+        () -> {
+          Salesforce api = new SalesforceDPoP(bindings, nonces).api(authorized[0]);
+          assertNotNull(
+              "DailyApiRequests", api.limitsOperations().getLimits().getDailyApiRequests());
+          QueryResult q = api.queryOperations().query("SELECT Id FROM Organization");
+          assertTrue("no organization row", q.getTotalSize() > 0);
+          return "limits and a query succeeded; instance URL was the token URI's origin";
+        });
+    optional(
+        "dpop spring: an unknown nonce is looked up with client_secret_post",
+        () -> {
+          // A new, empty nonce store: the first call must get a nonce from the token endpoint
+          Salesforce api =
+              new SalesforceDPoP(bindings, new InMemoryDPoPNonceStore()).api(authorized[0]);
+          api.limitsOperations().getLimits();
+          return "a call without a known nonce succeeded after one nonce lookup";
+        });
+  }
+
   // ------------------------------------------------------------------ check plumbing
 
   /** Thrown from a check to mark it as skipped rather than passed or failed. */
@@ -1258,6 +1671,11 @@ public class LiveSalesforceCheck {
 
   // ------------------------------------------------------------------ helpers
 
+  /** Whether to run only the DPoP checks, which is what {@code SF_DPOP=true} selects. */
+  private static boolean dpopOnly() {
+    return "true".equalsIgnoreCase(env("SF_DPOP"));
+  }
+
   private boolean haveCredentials() {
     return (env("SF_ACCESS_TOKEN") != null && env("SF_INSTANCE_URL") != null)
         || (env("SF_MY_DOMAIN_URL") != null
@@ -1318,6 +1736,32 @@ public class LiveSalesforceCheck {
     if (value == null || "null".equals(value)) {
       throw new Skip(message);
     }
+  }
+
+  /**
+   * Finds an sObject with more than {@code minimum} rows that the user can query, by {@code
+   * SF_PAGING_OBJECT} if set, otherwise the first of a list of common objects. Returns null when
+   * none qualifies.
+   */
+  private Map.Entry<String, Integer> objectWithMoreThan(int minimum) {
+    String named = env("SF_PAGING_OBJECT");
+    List<String> candidates =
+        named != null
+            ? List.of(named)
+            : List.of("ObjectPermissions", "Account", "Contact", "Lead", "Opportunity", "Case");
+    for (String candidate : candidates) {
+      try {
+        int count = api.queryOperations().query("SELECT COUNT() FROM " + candidate).getTotalSize();
+        if (count > minimum) {
+          return Map.entry(candidate, count);
+        }
+      } catch (ApiException e) {
+        if (named != null) {
+          throw e; // the user named it, so a failure is a real failure
+        }
+      }
+    }
+    return null;
   }
 
   private JsonNode rawGet(String path) throws Exception {
