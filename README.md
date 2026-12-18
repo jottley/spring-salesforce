@@ -97,7 +97,7 @@ client.revokeToken(refreshToken, binding);
 
 #### With Spring Security (client credentials)
 
-Spring Security has no client-side DPoP, so the library adds it. `spring-security-oauth2-client` is an optional dependency: add it yourself (built against 7.0, tested against 7.2). Nothing outside the `org.springframework.salesforce.security` package uses it.
+Spring Security has no client-side DPoP, so the library adds it. `spring-security-oauth2-client` is an optional dependency: add it yourself (built and tested against 7.2, and also tested against 7.0). Nothing outside the `org.springframework.salesforce.security` package uses it.
 
 ```java
 DPoPBindings bindings = new InMemoryDPoPBindings();     // one key per registration, in memory
