@@ -89,7 +89,7 @@ public class Spike {
   public static void main(String[] a) throws Exception {
     if (a.length == 0) {
       System.out.println(
-          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | m5probe | revoke [noproof]");
+          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | m5probe | m5live [altered] [concurrent] [revoke] | revoke [noproof]");
       return;
     }
     if (CLIENT_ID == null) throw new IllegalStateException("SF_CLIENT_ID is not set");
@@ -112,6 +112,7 @@ public class Spike {
       case "rtr2" -> rtr2();
       case "userinfo" -> userinfo();
       case "m5probe" -> m5probe();
+      case "m5live" -> m5live(flags);
       case "revoke" -> revoke(flags);
       default -> throw new IllegalArgumentException("unknown command " + a[0]);
     }
@@ -474,6 +475,87 @@ public class Spike {
           Resp r = send("POST", h[1], dpopOnly(proof(kp, "POST", h[1], null, null, null, null)), formBody(form), label);
           out("   => status " + r.status() + ", error " + jget(r.body(), "error") + ", nonce header " + r.headers().containsKey("dpop-nonce"));
         }
+      }
+    }
+  }
+
+  /**
+   * M5 experiments that need a DPoP session (run {@code auth jkt} first): altered refresh token probes
+   * (nonce, public client, gateway host), concurrent refresh of one token, and whether revoke needs a
+   * nonce. Flags: altered, concurrent, revoke. Run revoke last; it can end the session.
+   */
+  static void m5live(List<String> flags) throws Exception {
+    requireToken();
+    if (flags.contains("altered")) {
+      String rt = state.getProperty("refresh");
+      String altered = rt.substring(0, rt.length() - 1) + (rt.endsWith("A") ? "B" : "A");
+      String[][] hosts = {{"My Domain", TOKEN_URL}, {"gateway login.salesforce.com", "https://login.salesforce.com/services/oauth2/token"}};
+      for (String[] h : hosts) {
+        for (boolean secret : new boolean[] {true, false}) {
+          for (String nonceMode : new String[] {"no nonce", "valid nonce"}) {
+            Map<String, String> form = refreshForm(altered);
+            if (!secret) form.remove("client_secret");
+            String nonce = nonceMode.equals("no nonce") ? null : probeNonce(key, "nonce for " + h[0]);
+            String label = h[0] + " | altered refresh token | " + (secret ? "with secret" : "NO secret") + " | " + nonceMode;
+            Resp r = send("POST", h[1], dpopOnly(proof(key, "POST", h[1], nonce, null, null, null)), formBody(form), label);
+            out("   => status " + r.status() + ", error " + jget(r.body(), "error") + ", nonce header " + r.headers().containsKey("dpop-nonce"));
+          }
+        }
+      }
+    }
+    if (flags.contains("concurrent")) {
+      String rt = state.getProperty("refresh");
+      out("-- 4 parallel refreshes of the SAME refresh token");
+      ExecutorService ex = Executors.newFixedThreadPool(4);
+      List<Future<Resp>> fs = new ArrayList<>();
+      for (int i = 0; i < 4; i++) fs.add(ex.submit(() -> tokenCallRaw(TOKEN_URL, refreshForm(rt), true, "parallel refresh")));
+      List<String> got = new ArrayList<>();
+      for (Future<Resp> f : fs) {
+        Resp r = f.get();
+        String n = r.status() == 200 ? jget(r.body(), "refresh_token") : null;
+        out("   => status " + r.status() + ", error " + jget(r.body(), "error") + ", new refresh token " + (n != null) + ", same as old " + (n != null && n.equals(rt)));
+        if (n != null) got.add(n);
+      }
+      ex.shutdown();
+      out("distinct new refresh tokens: " + new java.util.HashSet<>(got).size() + " of " + got.size());
+      String last = null;
+      for (String n : new java.util.LinkedHashSet<>(got)) {
+        Resp r = tokenCallNoSave(refreshForm(n), true, "does a token from the parallel refresh still work");
+        out("   => status " + r.status());
+        if (r.status() == 200) {
+          state.setProperty("access", jget(r.body(), "access_token"));
+          if (jget(r.body(), "refresh_token") != null) state.setProperty("refresh", jget(r.body(), "refresh_token"));
+          last = n;
+          break;
+        }
+      }
+      if (last == null) out("no token from the parallel refresh worked: the family is dead (re-run auth jkt)");
+      saveState();
+    }
+    if (flags.contains("gateway")) {
+      String gw = "https://login.salesforce.com/services/oauth2/token";
+      String rt = state.getProperty("refresh");
+      out("-- REAL refresh token against the gateway host (token is rotated; the result is saved if it works)");
+      Resp r = tokenCallRaw(gw, refreshForm(rt), true, "real refresh on login.salesforce.com");
+      out("   => status " + r.status() + ", error " + jget(r.body(), "error") + ", token_type " + jget(r.body(), "token_type"));
+      if (r.status() == 200) {
+        state.setProperty("access", jget(r.body(), "access_token"));
+        if (jget(r.body(), "refresh_token") != null) state.setProperty("refresh", jget(r.body(), "refresh_token"));
+        saveState();
+      }
+    }
+    if (flags.contains("revoke")) {
+      String url = LOGIN + "/services/oauth2/revoke";
+      String api = base() + "/limits";
+      for (String nonceMode : new String[] {"bogus-nonce", "no nonce"}) {
+        String tok = state.getProperty("refresh");
+        String access = state.getProperty("access");
+        String nonce = nonceMode.equals("no nonce") ? null : "bogus-nonce";
+        Resp r = send("POST", url, dpopOnly(proof(key, "POST", url, nonce, null, null, null)), formBody(Map.of("token", tok)), "revoke with proof, " + nonceMode);
+        out("   => status " + r.status() + ", error " + jget(r.body(), "error"));
+        Resp rest = send("GET", api, hdr(access, proof(key, "GET", api, nonceFor(api), ath(access), null, null)), null, "REST after that revoke");
+        out("   => REST status " + rest.status());
+        if (r.status() == 200) break;
       }
     }
   }

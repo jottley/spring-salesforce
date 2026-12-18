@@ -137,6 +137,17 @@ What it tells us:
 - The nonce probe therefore stays a `client_credentials` request. That needs the app to allow the grant; the fallback (the nonce in the `use_dpop_nonce` answer to the first signed token request) is unchanged.
 - Still open, and worth one run with a **well-formed but invalid** token (a real refresh token with its last characters altered, so the request reaches the grant check): whether the probe can use it, whether a public client is accepted, and what the gateway hosts answer. That needs a real refresh token, so it goes with the session experiments.
 
+## M5 probes with a live session (2026-12-18)
+
+`java spike/Spike.java auth jkt`, then `m5live altered concurrent`, `m5live gateway`, `m5live revoke`.
+
+| Experiment | Result |
+|---|---|
+| Real refresh token with its last character changed, My Domain and `login.salesforce.com`, with and without a secret, proof with and without a valid nonce (8 requests) | Always `400 unknown_error`, no `DPoP-Nonce`. Salesforce looks the token up before it looks at anything else, so an altered token cannot stand in for a credential. The nonce probe stays `client_credentials`, and public-client behaviour cannot be tested this way. |
+| Four parallel refreshes of one refresh token, each with its own proof and the same valid nonce | One `200` with a new refresh token (it works), three `400 {"error":"concurrent_request"}`. Salesforce serializes them; the loser is not `invalid_grant`. In-process the coordinator and the Spring refresh client already serialize per token. Across processes the loser sees an `HttpClientErrorException` or `OAuth2AuthorizationException` for `concurrent_request`, which means retry later, not log in again. |
+| REAL refresh on `login.salesforce.com` (gateway) with a proof | Works: `400 use_dpop_nonce`, then `200`, `token_type` DPoP. Only `client_credentials` needs My Domain. No gateway guard is needed for refresh; the code exchange on the gateway host was not run separately. |
+| Revoke with a proof carrying a wrong or no nonce | `400` with a form-encoded body: `error=use_dpop_nonce&error_description=...`. The token is not revoked (REST still `200`). Revoke needs the nonce; the library's interceptor matches the text `use_dpop_nonce`, so the form-encoded body works. |
+
 ## Open
 
 Not blocking M1; worth settling during M1 to M4:
