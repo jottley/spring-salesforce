@@ -46,7 +46,6 @@ import org.springframework.web.client.RestTemplate;
 public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
     implements QueryOperations {
 
-  /** The header used to specify query options for Salesforce requests. */
   /**
    * The only path accepted as a {@code nextRecordsUrl}: a query or queryAll locator under the data
    * services. The host is never taken from the caller, and this also stops the caller reaching any
@@ -55,6 +54,7 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
   private static final Pattern NEXT_RECORDS_PATH =
       Pattern.compile("/services/data/v\\d{1,3}\\.\\d/(?:query|queryAll)/[A-Za-z0-9_-]+");
 
+  /** The header used to specify query options for Salesforce requests. */
   private static final String SFORCE_QUERY_OPTIONS_HEADER = "Sforce-Query-Options";
 
   /** The query options for batch size. */

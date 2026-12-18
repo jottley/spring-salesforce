@@ -13,7 +13,6 @@
  */
 package org.springframework.salesforce.api.impl;
 
-import static org.hamcrest.CoreMatchers.startsWith;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -191,38 +190,29 @@ public class OperationsTemplateEdgeCaseTest extends AbstractSalesforceTest {
   @Test
   public void nextPageCannotRedirectTheRequestToAnotherHostWithANetworkPathReference() {
     // "//other.host/x" is a network-path reference. Resolving it as a URI would swap the host and
-    // send the bearer token there, so it must stay a path on the Salesforce host. Only the host is
-    // asserted: Spring may normalize repeated slashes in the path, which is not what matters here.
-    mockServer
-        .expect(requestTo(startsWith("https://na7.salesforce.com/")))
-        .andExpect(method(GET))
-        .andRespond(withSuccess(page(1, true, null, "002"), MediaType.APPLICATION_JSON));
-
-    salesforce.queryOperations().nextPage("//other.host/x");
+    // send the bearer token there. The path check refuses it before any request, and the host is
+    // still taken from the base URL, never from the value.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> salesforce.queryOperations().nextPage("//other.host/x"));
 
     mockServer.verify();
   }
 
   @Test
   public void nextPageCannotRedirectTheRequestToAnotherHostWithAnAbsoluteUrl() {
-    mockServer
-        .expect(requestTo(startsWith("https://na7.salesforce.com/")))
-        .andExpect(method(GET))
-        .andRespond(withSuccess(page(1, true, null, "002"), MediaType.APPLICATION_JSON));
-
-    salesforce.queryOperations().nextPage("https://other.host/x");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> salesforce.queryOperations().nextPage("https://other.host/x"));
 
     mockServer.verify();
   }
 
   @Test
   public void nextPageCannotChangeTheAuthorityWithUserInfoOrPortTricks() {
-    mockServer
-        .expect(requestTo(startsWith("https://na7.salesforce.com/")))
-        .andExpect(method(GET))
-        .andRespond(withSuccess(page(1, true, null, "002"), MediaType.APPLICATION_JSON));
-
-    salesforce.queryOperations().nextPage("@other.host:8443/x");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> salesforce.queryOperations().nextPage("@other.host:8443/x"));
 
     mockServer.verify();
   }
