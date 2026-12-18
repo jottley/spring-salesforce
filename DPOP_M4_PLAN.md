@@ -1,6 +1,6 @@
 # DPoP M4 plan: Spring Security adapter for authorization code and refresh
 
-Status: approved (key per login, lookup by digest of the refresh token, 7.2.0 checked); in progress. Builds on M1 to M3 (done) and `spike/FINDINGS.md`.
+Status: approved (key per login, lookup by digest of the refresh token, 7.2.0 checked); done. Verified live on 2026-12-17: login, signed REST calls, signed userinfo-based `/me`, two refreshes with a rotated token, and the header name and photo. Still open: a concurrent same-token refresh against Salesforce, the signed-revoke logout traced in a log, and the `LiveSalesforceCheck` refresh section. Builds on M1 to M3 (done) and `spike/FINDINGS.md`.
 
 ## Scope
 
@@ -54,7 +54,7 @@ New SPI `DPoPTokenBindings`: `save(String refreshToken, DPoPBinding)`, `@Nullabl
 3. (done) `DPoPRefreshTokenTokenResponseClient` with lock, `DPoPOAuth2AuthorizedClientService` (removal only: keys are recorded by the two token clients), tests 3 to 6.
 4. (done) `SalesforceDPoP.userApi`, test 7.
 5. (done) README, CLAUDE.md (local), live check (`SF_DPOP=true`, Spring authorization code needs a browser, so only the quickstart exercises it).
-6. Quickstart: a Spring Security `oauth2Login` DPoP registration beside the native one; run it live with a real login.
+6. (done) Quickstart: the DPoP registration beside the plain one, with `oauth2Client` instead of `oauth2Login` (login would call userinfo with a Bearer header, which a bound token refuses); run live with a real login. Finding: Spring Security redirects to the callback with `error` parameters when the exchange fails, so the callback must report them.
 
 ## Decisions (settled)
 
