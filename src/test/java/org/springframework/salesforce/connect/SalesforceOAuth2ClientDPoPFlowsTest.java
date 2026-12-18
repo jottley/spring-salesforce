@@ -327,6 +327,29 @@ public class SalesforceOAuth2ClientDPoPFlowsTest {
   }
 
   @Test
+  public void revokeAnswersTheFormEncodedNonceChallengeSalesforceSends() {
+    // Checked live: the revoke endpoint answers in form encoding, not JSON
+    List<String> jtis = new ArrayList<>();
+    server
+        .expect(requestTo(REVOKE_URL))
+        .andExpect(proof(jtis, null))
+        .andRespond(
+            withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(
+                    "error=use_dpop_nonce&error_description=authorization%20server%20requires%20nonce%20in%20DPoP%20proof")
+                .header("DPoP-Nonce", "nonce-1"));
+    server
+        .expect(requestTo(REVOKE_URL))
+        .andExpect(proof(jtis, "nonce-1"))
+        .andRespond(withStatus(HttpStatus.OK));
+
+    client.revokeToken("rt1", binding);
+
+    server.verify();
+  }
+
+  @Test
   public void revokeWithoutABindingStillSendsNoProof() {
     server
         .expect(requestTo(REVOKE_URL))
