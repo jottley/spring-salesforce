@@ -3,7 +3,7 @@
 
 	<groupId>org.springframework</groupId>
 	<artifactId>spring-salesforce</artifactId>
-	<version>3.2.0-SNAPSHOT</version>
+	<version>3.2.0</version>
 	<packaging>jar</packaging>
 
 	<name>spring-salesforce</name>
@@ -367,7 +367,7 @@
 		<url>https://github.com/jottley/spring-salesforce</url>
 		<connection>scm:git:git@github.com:jottley/spring-salesforce.git</connection>
 		<developerConnection>scm:git:git@github.com:jottley/spring-salesforce.git</developerConnection>
-	  <tag>HEAD</tag>
+	  <tag>v3.2.0</tag>
   </scm>
 	<issueManagement>
 		<system>GitHub</system>
