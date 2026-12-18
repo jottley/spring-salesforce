@@ -89,7 +89,7 @@ public class Spike {
   public static void main(String[] a) throws Exception {
     if (a.length == 0) {
       System.out.println(
-          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | revoke [noproof]");
+          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | m5probe | revoke [noproof]");
       return;
     }
     if (CLIENT_ID == null) throw new IllegalStateException("SF_CLIENT_ID is not set");
@@ -111,6 +111,7 @@ public class Spike {
       case "rtr" -> rtr();
       case "rtr2" -> rtr2();
       case "userinfo" -> userinfo();
+      case "m5probe" -> m5probe();
       case "revoke" -> revoke(flags);
       default -> throw new IllegalArgumentException("unknown command " + a[0]);
     }
@@ -425,6 +426,57 @@ public class Spike {
   }
 
   // ---- DPoP + HTTP plumbing ---------------------------------------------------------------------
+
+  /**
+   * M5 experiments that need no session, using made-up code and refresh token values only: can the
+   * nonce probe use them, does the app accept a request without a client secret, and what do the
+   * gateway hosts answer.
+   */
+  static void m5probe() throws Exception {
+    KeyPair kp = key != null ? key : newKey();
+    String bogus = "bogus-" + java.util.UUID.randomUUID();
+    // Baselines on My Domain: no proof at all, and a proof carrying a valid nonce (from a client
+    // credentials probe), so the bogus token is the only thing that can be wrong.
+    String validNonce = probeNonce(kp, "nonce for the baselines");
+    for (String grant : new String[] {"refresh_token", "authorization_code"}) {
+      Map<String, String> form = new LinkedHashMap<>();
+      form.put("grant_type", grant);
+      form.put("client_id", CLIENT_ID);
+      form.put("client_secret", CLIENT_SECRET);
+      if (grant.equals("refresh_token")) {
+        form.put("refresh_token", bogus);
+      } else {
+        form.put("code", bogus);
+        form.put("redirect_uri", REDIRECT);
+        form.put("code_verifier", "x".repeat(64));
+      }
+      Resp none = send("POST", TOKEN_URL, java.util.Map.of("Content-Type", "application/x-www-form-urlencoded"), formBody(form), "baseline | " + grant + " | no proof at all");
+      out("   => status " + none.status() + ", error " + jget(none.body(), "error"));
+      Resp withNonce = send("POST", TOKEN_URL, dpopOnly(proof(kp, "POST", TOKEN_URL, validNonce, null, null, null)), formBody(form), "baseline | " + grant + " | proof WITH a valid nonce");
+      out("   => status " + withNonce.status() + ", error " + jget(withNonce.body(), "error"));
+    }
+    String[][] hosts = {{"My Domain", TOKEN_URL}, {"gateway login.salesforce.com", "https://login.salesforce.com/services/oauth2/token"}};
+    for (String[] h : hosts) {
+      for (boolean secret : new boolean[] {true, false}) {
+        for (String grant : new String[] {"refresh_token", "authorization_code"}) {
+          Map<String, String> form = new LinkedHashMap<>();
+          form.put("grant_type", grant);
+          form.put("client_id", CLIENT_ID);
+          if (secret) form.put("client_secret", CLIENT_SECRET);
+          if (grant.equals("refresh_token")) {
+            form.put("refresh_token", bogus);
+          } else {
+            form.put("code", bogus);
+            form.put("redirect_uri", REDIRECT);
+            form.put("code_verifier", "x".repeat(64));
+          }
+          String label = h[0] + " | " + grant + " | " + (secret ? "with secret" : "NO secret") + " | proof without nonce";
+          Resp r = send("POST", h[1], dpopOnly(proof(kp, "POST", h[1], null, null, null, null)), formBody(form), label);
+          out("   => status " + r.status() + ", error " + jget(r.body(), "error") + ", nonce header " + r.headers().containsKey("dpop-nonce"));
+        }
+      }
+    }
+  }
 
   static Resp tokenCall(Map<String, String> form, boolean withProof) throws Exception {
     Resp r = tokenCallNoSave(form, withProof, "token");

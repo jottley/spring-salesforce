@@ -122,6 +122,21 @@ Sources: "OAuth 2.0 DPoP Guide", "OAuth 2.0 DPoP Supported Flows and Endpoints",
 - **RTR affects this library independently of DPoP:** every refresh returns a new refresh token that must be saved. The native `refreshAccess` returns it in `AccessGrant`, but callers must store it. The quickstart's native flow keeps the *old* refresh token after a refresh (`SpringSalesforceController.call`), which breaks under RTR. Spring Security's refresh provider does store a rotated token.
 - Test-org note: do **not** lock controls on the spike's External Client App unless you intend to keep them on permanently.
 
+## M5 probes with made-up tokens (2026-12-17, no session)
+
+`java spike/Spike.java m5probe` sent a made-up `refresh_token` and a made-up `code` (a random string, not shaped like a real token) to the My Domain and `login.salesforce.com` token endpoints, with and without a client secret, with no proof, with a proof without a nonce and with a proof carrying a valid nonce.
+
+| Case | Result |
+|---|---|
+| Every combination above (8 on the two hosts, 4 baselines) | `400 {"error":"unknown_error","error_description":"retry your request"}`, no `DPoP-Nonce` header |
+| Control, same run: `client_credentials` with a proof without a nonce | `400 use_dpop_nonce`, as before |
+
+What it tells us:
+
+- A random string is not accepted as a stand-in credential: Salesforce does not get as far as the proof, the nonce, the client authentication or the grant. The answer is the same for every variable, so the run says nothing about public clients, the gateway hosts, or whether a nonce can be learned this way.
+- The nonce probe therefore stays a `client_credentials` request. That needs the app to allow the grant; the fallback (the nonce in the `use_dpop_nonce` answer to the first signed token request) is unchanged.
+- Still open, and worth one run with a **well-formed but invalid** token (a real refresh token with its last characters altered, so the request reaches the grant check): whether the probe can use it, whether a public client is accepted, and what the gateway hosts answer. That needs a real refresh token, so it goes with the session experiments.
+
 ## Open
 
 Not blocking M1; worth settling during M1 to M4:
