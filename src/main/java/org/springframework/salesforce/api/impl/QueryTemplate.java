@@ -16,6 +16,7 @@ package org.springframework.salesforce.api.impl;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -46,6 +47,14 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
     implements QueryOperations {
 
   /** The header used to specify query options for Salesforce requests. */
+  /**
+   * The only path accepted as a {@code nextRecordsUrl}: a query or queryAll locator under the data
+   * services. The host is never taken from the caller, and this also stops the caller reaching any
+   * other path on the instance, for example with {@code ..} (Salesforce resolves dot segments).
+   */
+  private static final Pattern NEXT_RECORDS_PATH =
+      Pattern.compile("/services/data/v\\d{1,3}\\.\\d/(?:query|queryAll)/[A-Za-z0-9_-]+");
+
   private static final String SFORCE_QUERY_OPTIONS_HEADER = "Sforce-Query-Options";
 
   /** The query options for batch size. */
@@ -147,7 +156,8 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
    *
    * @param pathOrToken the {@code nextRecordsUrl} or the query locator
    * @return the next page of results
-   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}
+   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}, or is a
+   *     path that is not a {@code /services/data/vNN.N/query/<locator>} (or {@code queryAll}) path
    */
   @Override
   public QueryResult nextPage(String pathOrToken) {
@@ -161,8 +171,9 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
    * @param batchSize the number of records to return per page, from 200 to 2000; Salesforce may
    *     adjust it
    * @return the next page of results
-   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}, or the
-   *     batch size is not between 200 and 2000
+   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}, is a
+   *     path that is not a {@code /services/data/vNN.N/query/<locator>} (or {@code queryAll}) path,
+   *     or the batch size is not between 200 and 2000
    */
   @Override
   public QueryResult nextPage(String pathOrToken, int batchSize) {
@@ -175,7 +186,8 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
    * @param pathOrToken the {@code nextRecordsUrl} or the query locator
    * @param headers the headers to send; empty when no query options are set
    * @return the page
-   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}
+   * @throws IllegalArgumentException if the value is null, blank, {@code .} or {@code ..}, or is a
+   *     path that is not a query or queryAll locator path
    */
   private QueryResult fetchPage(String pathOrToken, HttpHeaders headers) {
     requireAuthorization();
@@ -190,6 +202,11 @@ public class QueryTemplate extends AbstractSalesForceOperations<Salesforce>
       // carries the bearer token.
       URI base = URI.create(api.getBaseUrl());
       String path = pathOrToken.startsWith("/") ? pathOrToken : "/" + pathOrToken;
+      if (!NEXT_RECORDS_PATH.matcher(path).matches()) {
+        throw new IllegalArgumentException(
+            "Invalid query locator: a path must look like"
+                + " /services/data/v68.0/query/<locator> (or queryAll)");
+      }
       return restTemplate
           .exchange(
               base.getScheme() + "://" + base.getRawAuthority() + path,

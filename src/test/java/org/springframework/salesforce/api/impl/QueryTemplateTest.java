@@ -391,6 +391,55 @@ public class QueryTemplateTest extends AbstractSalesforceTest {
   }
 
   @Test
+  public void nextPageRefusesAnyPathThatIsNotAQueryLocatorPath() {
+    String[] refused = {
+      "/services/data/v68.0/sobjects/../limits",
+      "/services/data/v68.0/query/../../oauth2/userinfo",
+      "/services/data/v68.0/./query/01g-2000",
+      "/services/oauth2/userinfo",
+      "/services/data/v68.0/limits",
+      "//evil.example/services/data/v68.0/query/01g-2000",
+      "/@evil.example/x",
+      "/services/data/v68.0/query/01g-2000?q=x",
+      "/services/data/v68.0/query/01g-2000#x",
+      "/services/data/v68.0/query/01g/2000",
+      "/services/data/v68.0/query/%2e%2e",
+      "https://evil.example/services/data/v68.0/query/01g-2000",
+    };
+    for (String value : refused) {
+      assertThrows(
+          value,
+          IllegalArgumentException.class,
+          () -> salesforce.queryOperations().nextPage(value));
+      assertThrows(
+          value,
+          IllegalArgumentException.class,
+          () -> salesforce.queryOperations().nextPage(value, 500));
+    }
+    // Nothing was sent for any of them
+    mockServer.verify();
+  }
+
+  @Test
+  public void nextPageAcceptsTheQueryAllPathAndOtherVersions() {
+    for (String path :
+        new String[] {
+          "/services/data/v68.0/queryAll/01gD0000002HU6KIAW-2000",
+          "/services/data/v31.0/query/01gD0000002HU6KIAW-2000",
+        }) {
+      mockServer.reset();
+      mockServer
+          .expect(requestTo("https://na7.salesforce.com" + path))
+          .andRespond(
+              withStatus(HttpStatus.OK)
+                  .body(loadResource("query-simple.json"))
+                  .headers(responseHeaders));
+      salesforce.queryOperations().nextPage(path);
+      mockServer.verify();
+    }
+  }
+
+  @Test
   public void nextPageSendsNoQueryOptionsHeader() {
     mockServer
         .expect(

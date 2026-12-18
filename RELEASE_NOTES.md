@@ -27,6 +27,7 @@ The batch size must be from 200 to 2000 (Salesforce's own minimum and maximum). 
 - **Later pages.** Salesforce does not carry the batch size over from the first request, so pass it again: `nextPage(nextRecordsUrl, batchSize)` asks for that size on the page (same 200 to 2000 range).
 - `nextPage(String)` and the template's `queryAll(...)` methods (which page through every result) take no batch size and send none, so Salesforce's default applies to those pages.
 - Code that implements `QueryOperations` itself must add the three new methods.
+- **`nextPage` now checks a path.** A value containing `/` must look like `/services/data/vNN.N/query/<locator>` (or `queryAll`), which is what Salesforce returns as `nextRecordsUrl`. Anything else, such as a `..` segment, another endpoint, a query string or a different host, throws `IllegalArgumentException` before a request is sent. Before, the host was already fixed but the rest of the path was sent as given (Salesforce resolves `..`). A bare query locator is unchanged.
 
 ---
 
