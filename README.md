@@ -219,7 +219,7 @@ To include in your Maven project, use the following repository and dependency
         <dependency>
           <groupId>org.springframework</groupId>
           <artifactId>spring-salesforce</artifactId>
-          <version>2.0.0</version>
+          <version>3.2.0</version>
         </dependency>
     ...
     </dependencies>

@@ -1,6 +1,6 @@
 # Release notes
 
-## Next release (in development)
+## Version 3.2.0
 
 **New: DPoP (RFC 9449) sender-constrained tokens.** Salesforce can require that an access token is bound to a key you hold, and that every request carries a fresh signed proof. Support is opt-in: every existing Bearer method and constructor is unchanged. It needs a My Domain URL. Read the "DPoP" section of the README first; the design notes and what Salesforce actually does are in `docs/dpop`.
 

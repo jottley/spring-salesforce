@@ -67,7 +67,7 @@ No conversion helper is planned because none is possible.
 
 ## 6. Release preparation
 
-- Library: set the next version to `3.2.0` (`-DreleaseVersion=3.2.0` at release; the pom stays `3.1.1-SNAPSHOT` until then) and a release-notes entry.
+- Library: the version is `3.2.0` (the pom is `3.2.0-SNAPSHOT` on the branch; the release drops the suffix) and the release notes carry a "Version 3.2.0" entry. Done.
 - Quickstart: `spring.salesforce.version` to the released version and the README line "needs Spring Salesforce 3.1.1 or later" to match, after the library is on Repsy.
 - Pull requests `dpop` into `develop` into `master` for both repos, as in your normal flow. I do not merge or release.
 
