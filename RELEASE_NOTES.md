@@ -2,6 +2,18 @@
 
 ## Next release (in development)
 
+**New: DPoP (RFC 9449) sender-constrained tokens.** Salesforce can require that an access token is bound to a key you hold, and that every request carries a fresh signed proof. Support is opt-in: every existing Bearer method and constructor is unchanged. It needs a My Domain URL. Read the "DPoP" section of the README first; the design notes and what Salesforce actually does are in `docs/dpop`.
+
+- **Native client.** `SalesforceOAuth2Client` has `DPoPBinding` overloads for client credentials, `buildAuthorizeUrl` (adds `dpop_jkt`, requires PKCE), `exchangeForAccess`, `refreshAccess` and `revokeToken`. `SalesforceTemplate` and `SalesforceServiceProvider.getApi(token, instanceUrl, binding)` build a `Salesforce` that signs every call.
+- **Refresh with rotation.** `DPoPRefreshCoordinator` with a `DPoPRefreshStore` you supply saves the rotated refresh token before it returns the access token, and runs refreshes for one key one after the other (per process). A dead grant raises `DPoPReauthorizationRequiredException`; if saving fails, `RotatedTokenNotPersistedException` carries the new grant.
+- **Spring Security (optional dependency, built against 7.0, tested against 7.2).** Client credentials: `DPoPClientCredentialsTokenResponseClient` and `SalesforceDPoP.api(client)`. User login and refresh: `DPoPAuthorizationRequestCustomizer` (a key per login), `DPoPAuthorizationCodeTokenResponseClient`, `DPoPRefreshTokenTokenResponseClient`, `DPoPOAuth2AuthorizedClientService` and `SalesforceDPoP.userApi(client, tokenBindings)`. Use `oauth2Client`, not `oauth2Login`. Spring Security has no client-side DPoP of its own.
+- **Fails closed.** A bound template never sends Bearer, and a non-DPoP token with a binding throws `DPoPException`. Keys, tokens, proofs and nonces never appear in logs, exception messages or `toString()`; a test plants such values and checks every flow.
+- **Nonces** are kept per origin and key, taken from the token endpoint, and retried once with a new proof (`400 use_dpop_nonce` on token requests, `401 INVALID_AUTH_HEADER` on REST). Concurrent calls with a stale nonce share one refresh.
+- **Observer.** `DPoPObserver` reports nonce challenges, refreshes, missing keys, re-authorization and failures, with no secret in any argument. Set it with `SalesforceOAuth2Client.setDPoPObserver` or the constructors of `SalesforceDPoP` and the Spring token clients. The README shows a Micrometer bridge.
+- **Migration.** Existing Bearer grants stop working the moment "Require DPoP" is turned on and cannot be converted. A refresh that hits this is reported as "the stored grant predates DPoP". The user logs in again.
+- **Storage is yours.** The library persists nothing. `InMemory*` classes are for tests and demos only; encrypt real storage.
+- **Debug logging.** The DPoP classes log events and exception classes at debug, never values. Logging was silently a no-op in this project's own build (`httpclient5` pulls in `slf4j-api` 1.7, which Logback 1.5 cannot bind to); the pom now pins `slf4j-api` 2.0.17 for the build. Applications resolve their own `slf4j-api`.
+
 **New: set the query batch size.** `QueryOperations` has new overloads that control how many records Salesforce returns per page, by sending the `Sforce-Query-Options: batchSize=<n>` header:
 
 - `query(String query, int batchSize)`

@@ -8,6 +8,11 @@
       </encoder>
     </appender>
   
+    <appender name="CAPTURE" class="org.springframework.salesforce.security.DPoPNoSecretsTest$Capture"/>
+    <logger name="org.springframework.salesforce" level="debug" additivity="true">
+      <appender-ref ref="CAPTURE" />
+    </logger>
+
     <root level="info">
       <appender-ref ref="STDOUT" />
     </root>
