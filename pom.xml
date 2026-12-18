@@ -114,6 +114,17 @@
 			<version>${spring-security.version}</version>
 			<optional>true</optional>
 		</dependency>
+        <!--Remove the following once Spring Security OAuth2 Client has updated their dependency-->
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+            <version>9.11</version>
+        </dependency>
+        <dependency>
+            <groupId>net.minidev</groupId>
+            <artifactId>json-smart</artifactId>
+            <version>2.6.1</version>
+        </dependency>
 
 		<!-- Test Dependencies -->
 		<dependency>
