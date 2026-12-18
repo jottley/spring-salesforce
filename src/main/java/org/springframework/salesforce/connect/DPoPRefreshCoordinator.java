@@ -111,12 +111,19 @@ public class DPoPRefreshCoordinator {
       try {
         grant = client.refreshAccess(credential.refreshToken(), credential.binding());
       } catch (HttpClientErrorException e) {
-        if (!isDeadGrant(e)) {
+        boolean legacy = isLegacyGrant(e);
+        if (!legacy && !isDeadGrant(e)) {
           throw e;
         }
         store.invalidate(key);
         log.debug("The refresh token no longer works; the credential was invalidated");
         client.dpopObserver().reauthorizationRequired();
+        if (legacy) {
+          throw new DPoPReauthorizationRequiredException(
+              "The stored grant predates DPoP: its refresh token was issued as a Bearer token and"
+                  + " cannot be bound to a key; the user must authorize again",
+              e);
+        }
         throw new DPoPReauthorizationRequiredException(
             "The refresh token no longer works (expired, revoked or reused after rotation: "
                 + "Salesforce does not say which); the user must authorize again",
@@ -140,6 +147,27 @@ public class DPoPRefreshCoordinator {
       return grant;
     } finally {
       release(key, entry);
+    }
+  }
+
+  /**
+   * Tells whether Salesforce refused to bind a refresh token that was issued before DPoP was
+   * required: a 400 {@code invalid_request} whose description says the token is already unbound
+   * (checked live). Such a grant cannot be converted; the user has to authorize again.
+   *
+   * @param e the failure
+   * @return whether the stored grant predates DPoP
+   */
+  private static boolean isLegacyGrant(HttpClientErrorException e) {
+    if (e.getStatusCode().value() != 400) {
+      return false;
+    }
+    try {
+      JsonNode body = MAPPER.readTree(e.getResponseBodyAsString());
+      return "invalid_request".equals(body.path("error").asText())
+          && body.path("error_description").asText().contains("unbound refresh token");
+    } catch (java.io.IOException | RuntimeException ignored) {
+      return false;
     }
   }
 

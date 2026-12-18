@@ -242,6 +242,14 @@ public class DPoPRefreshTokenTokenResponseClientTest {
   }
 
   @Test
+  public void aGrantThatPredatesDPoPForgetsTheKeyAndIsReported() {
+    expectError("invalid_request", "cannot bind an already unbound refresh token");
+    assertThrows(
+        OAuth2AuthorizationException.class, () -> observed().getTokenResponse(grant("rt1")));
+    assertEquals(List.of("reauthorizationRequired"), seen);
+  }
+
+  @Test
   public void aBearerResponseIsReported() {
     expectChallenge("n1");
     expectToken("Bearer", ",\"refresh_token\":\"rt2\"");

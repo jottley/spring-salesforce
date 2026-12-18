@@ -89,7 +89,7 @@ public class Spike {
   public static void main(String[] a) throws Exception {
     if (a.length == 0) {
       System.out.println(
-          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | m5probe | m5live [altered] [concurrent] [revoke] | revoke [noproof]");
+          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | m5probe | m5migrate | m5live [altered] [concurrent] [revoke] | revoke [noproof]");
       return;
     }
     if (CLIENT_ID == null) throw new IllegalStateException("SF_CLIENT_ID is not set");
@@ -113,6 +113,7 @@ public class Spike {
       case "userinfo" -> userinfo();
       case "m5probe" -> m5probe();
       case "m5live" -> m5live(flags);
+      case "m5migrate" -> m5migrate();
       case "revoke" -> revoke(flags);
       default -> throw new IllegalArgumentException("unknown command " + a[0]);
     }
@@ -558,6 +559,34 @@ public class Spike {
         if (r.status() == 200) break;
       }
     }
+  }
+
+  /**
+   * Experiment 6: what an existing Bearer grant does once the app requires DPoP. Run {@code auth
+   * noproof} on a Bearer app first, switch "Require DPoP" on, then run this.
+   */
+  static void m5migrate() throws Exception {
+    String access = state.getProperty("access");
+    String api = LOGIN + "/services/data/" + VERSION + "/limits";
+    Map<String, String> bearer = new LinkedHashMap<>();
+    bearer.put("Authorization", "Bearer " + access);
+    out("-- a: REST with the old Bearer access token");
+    Resp a = send("GET", api, bearer, null, "old Bearer access token");
+    out("   => status " + a.status());
+    out("-- b: refresh with the old Bearer refresh token, no proof");
+    Resp b = tokenCall(refreshForm(state.getProperty("refresh")), false);
+    out("   => status " + b.status() + ", error " + jget(b.body(), "error") + ", token_type " + jget(b.body(), "token_type"));
+    out("-- c: refresh with the (current) refresh token, with a proof from a new key");
+    key = newKey();
+    Resp c = tokenCall(refreshForm(state.getProperty("refresh")), true);
+    out("   => status " + c.status() + ", error " + jget(c.body(), "error") + ", token_type " + jget(c.body(), "token_type"));
+    if (c.status() == 200) {
+      out("-- d: the new token on REST with DPoP");
+      String t = state.getProperty("access");
+      Resp d = send("GET", api, hdr(t, proof(key, "GET", api, nonceFor(api), ath(t), null, null)), null, "after c");
+      out("   => status " + d.status());
+    }
+    saveState();
   }
 
   static Resp tokenCall(Map<String, String> form, boolean withProof) throws Exception {

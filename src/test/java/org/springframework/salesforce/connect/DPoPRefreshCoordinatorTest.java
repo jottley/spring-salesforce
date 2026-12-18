@@ -288,6 +288,29 @@ public class DPoPRefreshCoordinatorTest {
   }
 
   @Test
+  public void aGrantThatPredatesDPoPAsksForReauthorizationWithItsOwnMessage() {
+    SalesforceOAuth2Client real =
+        new SalesforceOAuth2Client("id", "secret", ORIGIN + "/a", TOKEN_URL);
+    MockRestServiceServer server = MockRestServiceServer.createServer(real.getRestTemplate());
+    // The answer Salesforce gave live for a Bearer refresh token after "Require DPoP" was turned on
+    server
+        .expect(requestTo(TOKEN_URL))
+        .andRespond(
+            withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(
+                    "{\"error\":\"invalid_request\",\"error_description\":\"cannot bind an already unbound refresh token\"}"));
+
+    DPoPReauthorizationRequiredException e =
+        assertThrows(
+            DPoPReauthorizationRequiredException.class,
+            () -> new DPoPRefreshCoordinator(real, store).refresh("u"));
+
+    assertNull(store.load("u"));
+    assertTrue(e.getMessage().contains("predates DPoP"));
+  }
+
+  @Test
   public void otherFailuresKeepTheCredential() {
     refreshFailing(HttpStatus.BAD_REQUEST, "{\"error\":\"invalid_dpop_proof\"}");
     assertEquals("rt0", store.load("u").refreshToken());

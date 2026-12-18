@@ -236,11 +236,17 @@ public class DPoPRefreshTokenTokenResponseClient
    * Tells whether an error means the grant is gone for good.
    *
    * @param e the error
-   * @return {@code true} for {@code invalid_grant} other than the IP restriction variant
+   * @return {@code true} for {@code invalid_grant} other than the IP restriction variant, and for a
+   *     grant that predates DPoP
    */
   private static boolean isDeadGrant(OAuth2AuthorizationException e) {
+    String description = e.getError().getDescription();
+    if ("invalid_request".equals(e.getError().getErrorCode())) {
+      // A grant issued before DPoP was required cannot be bound to a key (checked live)
+      return description != null && description.contains("unbound refresh token");
+    }
     return "invalid_grant".equals(e.getError().getErrorCode())
-        && !IP_RESTRICTED.equals(e.getError().getDescription());
+        && !IP_RESTRICTED.equals(description);
   }
 
   /**

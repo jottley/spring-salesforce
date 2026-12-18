@@ -148,6 +148,18 @@ What it tells us:
 | REAL refresh on `login.salesforce.com` (gateway) with a proof | Works: `400 use_dpop_nonce`, then `200`, `token_type` DPoP. Only `client_credentials` needs My Domain. No gateway guard is needed for refresh; the code exchange on the gateway host was not run separately. |
 | Revoke with a proof carrying a wrong or no nonce | `400` with a form-encoded body: `error=use_dpop_nonce&error_description=...`. The token is not revoked (REST still `200`). Revoke needs the nonce; the library's interceptor matches the text `use_dpop_nonce`, so the form-encoded body works. |
 
+## Experiment 6: a Bearer grant after "Require DPoP" is switched on (2026-12-18)
+
+A throwaway app (never the spike or quickstart app). Bearer login with no proof (`auth noproof`): `token_type` Bearer, refresh token issued. Then "Require DPoP" switched on, and `m5migrate`:
+
+| Request | Result |
+|---|---|
+| REST with the old Bearer access token | `401 INVALID_SESSION_ID` (immediately; looks like an expired session) |
+| Refresh with the old Bearer refresh token, no proof | `400 invalid_request`, "app requires proof of possession" |
+| Refresh with the same token and a DPoP proof from a new key | `400 invalid_request`, "cannot bind an already unbound refresh token" |
+
+So existing Bearer grants stop working at once and cannot be converted: the only way forward is a new login with `dpop_jkt` and a key. Migration is a forced re-login. The library recognises the second answer and reports it as `DPoPReauthorizationRequiredException` ("the stored grant predates DPoP") in the native coordinator, and forgets the key in the Spring refresh client.
+
 ## Open
 
 Not blocking M1; worth settling during M1 to M4:
