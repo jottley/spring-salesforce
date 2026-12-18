@@ -89,7 +89,7 @@ public class Spike {
   public static void main(String[] a) throws Exception {
     if (a.length == 0) {
       System.out.println(
-          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | m5probe | m5migrate | m5live [altered] [concurrent] [revoke] | revoke [noproof]");
+          "commands: cc | rest | nonce | noncekey | rtr | rtr2 | skew | lifetime | neg | auth [jkt] [noproof] [nopkce] | refresh | userinfo | m5probe | m5migrate | m5dots | m5live [altered] [concurrent] [revoke] | revoke [noproof]");
       return;
     }
     if (CLIENT_ID == null) throw new IllegalStateException("SF_CLIENT_ID is not set");
@@ -114,6 +114,7 @@ public class Spike {
       case "m5probe" -> m5probe();
       case "m5live" -> m5live(flags);
       case "m5migrate" -> m5migrate();
+      case "m5dots" -> m5dots();
       case "revoke" -> revoke(flags);
       default -> throw new IllegalArgumentException("unknown command " + a[0]);
     }
@@ -587,6 +588,32 @@ public class Spike {
       out("   => status " + d.status());
     }
     saveState();
+  }
+
+  /**
+   * Does Salesforce resolve dot segments in a request path? Sends GETs whose path only reaches the
+   * limits resource if {@code ..} is resolved, each signed with the raw path and with the resolved
+   * path as the proof's htu (the server may compare either). Needs a session ({@code cc}).
+   */
+  static void m5dots() throws Exception {
+    requireToken();
+    String base = base();
+    String limits = base + "/limits";
+    String[][] cases = {
+      {"control: the plain limits URL", limits},
+      {"literal ..", base + "/sobjects/../limits"},
+      {"encoded %2e%2e", base + "/sobjects/%2e%2e/limits"},
+      {"literal . segment", base + "/./limits"},
+    };
+    String tok = state.getProperty("access");
+    for (String[] c : cases) {
+      for (String htuMode : new String[] {"raw htu", "resolved htu"}) {
+        String htu = htuMode.equals("raw htu") ? c[1] : limits;
+        String nonce = probeNonce(key, "fresh nonce");
+        Resp r = send("GET", c[1], hdr(tok, proof(key, "GET", htu, nonce, ath(tok), null, null)), null, c[0] + " | " + htuMode);
+        out("   => status " + r.status() + (r.status() >= 400 ? ", " + r.body().replaceAll("\\s+", " ").substring(0, Math.min(120, r.body().length())) : ""));
+      }
+    }
   }
 
   static Resp tokenCall(Map<String, String> form, boolean withProof) throws Exception {

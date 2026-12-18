@@ -160,6 +160,19 @@ A throwaway app (never the spike or quickstart app). Bearer login with no proof 
 
 So existing Bearer grants stop working at once and cannot be converted: the only way forward is a new login with `dpop_jkt` and a key. Migration is a forced re-login. The library recognises the second answer and reports it as `DPoPReauthorizationRequiredException` ("the stored grant predates DPoP") in the native coordinator, and forgets the key in the Spring refresh client.
 
+## Dot segments in a request path (2026-12-18)
+
+`m5dots`, with a DPoP client credentials token. The Java HTTP client sends the path as written (checked against a local server), so any resolving is Salesforce's.
+
+| Path sent (GET, signed with the raw or the resolved path as `htu`) | Result |
+|---|---|
+| `/services/data/v68.0/limits` (control) | `200` |
+| `/services/data/v68.0/sobjects/../limits` | `200`, the limits body: Salesforce resolves `..` |
+| `/services/data/v68.0/./limits` | `200` |
+| `/services/data/v68.0/sobjects/%2e%2e/limits` | `200`: it resolves the encoded form too |
+
+Either `htu` form was accepted. What `QueryTemplate.nextPage` emits for a caller's value: `..` and `.` unchanged (so Salesforce resolves them); `%2e%2e` double-encoded to `%252e%252e`; `//evil.example/x` and `/@evil.example/x` become paths on the configured host. So a caller-supplied `nextPage` value can reach any GET path on the same instance with the caller's own token, but never another host.
+
 ## Open
 
 Not blocking M1; worth settling during M1 to M4:
