@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.salesforce.connect.DPoPRefreshStore.Credential;
 import org.springframework.salesforce.dpop.DPoPException;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.web.client.HttpClientErrorException;
 
 /**
@@ -97,6 +98,7 @@ public class DPoPRefreshCoordinator {
     try {
       Credential credential = store.load(key);
       if (credential == null) {
+        client.dpopObserver().bindingMissing();
         throw new DPoPException("No DPoP credential is stored for this key");
       }
       AccessGrant grant;
@@ -107,6 +109,7 @@ public class DPoPRefreshCoordinator {
           throw e;
         }
         store.invalidate(key);
+        client.dpopObserver().reauthorizationRequired();
         throw new DPoPReauthorizationRequiredException(
             "The refresh token no longer works (expired, revoked or reused after rotation: "
                 + "Salesforce does not say which); the user must authorize again",
@@ -114,6 +117,7 @@ public class DPoPRefreshCoordinator {
       }
       // Without rotation Salesforce sends no new refresh token: keep the old one
       String next = grant.getRefreshToken();
+      client.dpopObserver().tokenRefreshed();
       Credential updated =
           new Credential(
               next == null || next.isBlank() ? credential.refreshToken() : next,
@@ -122,6 +126,7 @@ public class DPoPRefreshCoordinator {
       try {
         store.save(key, updated);
       } catch (RuntimeException e) {
+        client.dpopObserver().failure(DPoPObserver.DPoPFailure.ROTATED_TOKEN_NOT_PERSISTED);
         throw new RotatedTokenNotPersistedException(grant, e);
       }
       return grant;

@@ -148,6 +148,10 @@ public class SalesforceServiceProvider {
    */
   public Salesforce getApi(String accessToken, String instanceUrl, DPoPBinding binding) {
     return new SalesforceTemplate(
-        accessToken, instanceUrl, binding, oAuth2Client.dpopNonceProvider());
+        accessToken,
+        instanceUrl,
+        binding,
+        oAuth2Client.dpopNonceProvider(),
+        oAuth2Client.dpopObserver());
   }
 }

@@ -21,6 +21,7 @@ import org.springframework.http.converter.FormHttpMessageConverter;
 import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.salesforce.dpop.DPoPTokenRequestInterceptor;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
 import org.springframework.security.oauth2.client.endpoint.OAuth2ClientCredentialsGrantRequest;
@@ -56,6 +57,9 @@ public class DPoPClientCredentialsTokenResponseClient
   /** Adjusts the {@link RestClient} that sends the token requests, for example its timeouts. */
   private final Consumer<RestClient.Builder> customizer;
 
+  /** Told about nonce challenges and refused tokens. */
+  private final DPoPObserver observer;
+
   /** The delegate of each registration, created on first use. */
   private final ConcurrentMap<String, RestClientClientCredentialsTokenResponseClient> delegates =
       new ConcurrentHashMap<>();
@@ -83,12 +87,32 @@ public class DPoPClientCredentialsTokenResponseClient
    */
   public DPoPClientCredentialsTokenResponseClient(
       DPoPBindings bindings, DPoPNonceStore nonces, Consumer<RestClient.Builder> customizer) {
-    if (bindings == null || nonces == null || customizer == null) {
-      throw new IllegalArgumentException("Bindings, a nonce store and a customizer are required");
+    this(bindings, nonces, customizer, DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates the client with a customizer and an observer.
+   *
+   * @param bindings supplies the key of each registration
+   * @param nonces where nonces are kept
+   * @param customizer applied to the builder after the converters, error handler and DPoP
+   *     interceptor are set
+   * @param observer told about nonce challenges and refused tokens
+   * @throws IllegalArgumentException if an argument is missing
+   */
+  public DPoPClientCredentialsTokenResponseClient(
+      DPoPBindings bindings,
+      DPoPNonceStore nonces,
+      Consumer<RestClient.Builder> customizer,
+      DPoPObserver observer) {
+    if (bindings == null || nonces == null || customizer == null || observer == null) {
+      throw new IllegalArgumentException(
+          "Bindings, a nonce store, a customizer and an observer are required");
     }
     this.bindings = bindings;
     this.nonces = nonces;
     this.customizer = customizer;
+    this.observer = DPoPObserver.guarded(observer);
   }
 
   /**
@@ -108,6 +132,7 @@ public class DPoPClientCredentialsTokenResponseClient
         delegates.computeIfAbsent(registrationId, this::newDelegate).getTokenResponse(grantRequest);
     OAuth2AccessToken.TokenType type = response.getAccessToken().getTokenType();
     if (!OAuth2AccessToken.TokenType.DPOP.equals(type)) {
+      observer.failure(DPoPObserver.DPoPFailure.NOT_A_DPOP_TOKEN);
       throw new DPoPException(
           "A DPoP proof was sent but the token response has token type "
               + type.getValue()
@@ -124,7 +149,8 @@ public class DPoPClientCredentialsTokenResponseClient
    */
   private RestClientClientCredentialsTokenResponseClient newDelegate(String registrationId) {
     DPoPBinding binding = bindings.forRegistration(registrationId);
-    ClientHttpRequestInterceptor interceptor = new DPoPTokenRequestInterceptor(binding, nonces);
+    ClientHttpRequestInterceptor interceptor =
+        new DPoPTokenRequestInterceptor(binding, nonces, observer);
     RestClient.Builder builder =
         RestClient.builder()
             .configureMessageConverters(

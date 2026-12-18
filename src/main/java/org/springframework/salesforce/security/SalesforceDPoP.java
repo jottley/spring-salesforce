@@ -27,6 +27,7 @@ import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPNonceProbe;
 import org.springframework.salesforce.dpop.DPoPNonceProvider;
 import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.salesforce.dpop.DPoPProofFactory;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
@@ -65,6 +66,9 @@ public class SalesforceDPoP {
   /** Sends the nonce probes. */
   private final RestClient restClient;
 
+  /** Told about nonce refreshes, missing keys and refused tokens. */
+  private final DPoPObserver observer;
+
   /** The nonce provider of each registration, created on first use. */
   private final ConcurrentMap<String, CachingDPoPNonceProvider> providers =
       new ConcurrentHashMap<>();
@@ -91,9 +95,29 @@ public class SalesforceDPoP {
    */
   public SalesforceDPoP(
       DPoPBindings bindings, DPoPNonceStore nonces, Consumer<RestClient.Builder> customizer) {
-    if (bindings == null || nonces == null || customizer == null) {
-      throw new IllegalArgumentException("Bindings, a nonce store and a customizer are required");
+    this(bindings, nonces, customizer, DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates the factory with a customizer and an observer. The observer is given to every {@link
+   * Salesforce} the factory builds.
+   *
+   * @param bindings supplies the key of each registration
+   * @param nonces where nonces are kept
+   * @param customizer applied to the builder before the client is built
+   * @param observer told about nonce refreshes, missing keys and refused tokens
+   * @throws IllegalArgumentException if an argument is missing
+   */
+  public SalesforceDPoP(
+      DPoPBindings bindings,
+      DPoPNonceStore nonces,
+      Consumer<RestClient.Builder> customizer,
+      DPoPObserver observer) {
+    if (bindings == null || nonces == null || customizer == null || observer == null) {
+      throw new IllegalArgumentException(
+          "Bindings, a nonce store, a customizer and an observer are required");
     }
+    this.observer = DPoPObserver.guarded(observer);
     this.bindings = bindings;
     this.nonces = nonces;
     RestClient.Builder builder = RestClient.builder();
@@ -175,6 +199,7 @@ public class SalesforceDPoP {
     }
     DPoPBinding binding = tokenBindings.find(client.getRefreshToken().getTokenValue());
     if (binding == null) {
+      observer.bindingMissing();
       throw new DPoPException(
           "No DPoP key is recorded for the client's refresh token; the user must log in again.");
     }
@@ -210,6 +235,7 @@ public class SalesforceDPoP {
   private Salesforce build(OAuth2AuthorizedClient client, String instanceUrl, DPoPBinding binding) {
     OAuth2AccessToken token = client.getAccessToken();
     if (!OAuth2AccessToken.TokenType.DPOP.equals(token.getTokenType())) {
+      observer.failure(DPoPObserver.DPoPFailure.NOT_A_DPOP_TOKEN);
       throw new DPoPException(
           "The access token has token type "
               + token.getTokenType().getValue()
@@ -221,7 +247,8 @@ public class SalesforceDPoP {
         token.getTokenValue(),
         instanceUrl,
         binding,
-        providers.computeIfAbsent(id, key -> newProvider(registration)));
+        providers.computeIfAbsent(id, key -> newProvider(registration)),
+        observer);
   }
 
   /**

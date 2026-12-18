@@ -57,6 +57,9 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
   /** Builds the proofs. */
   private final DPoPProofFactory proofFactory;
 
+  /** Told when a nonce is obtained or a retry is rejected. */
+  private final DPoPObserver observer;
+
   /**
    * Creates the interceptor.
    *
@@ -67,7 +70,21 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
    */
   public DPoPClientHttpRequestInterceptor(
       String accessToken, DPoPBinding binding, DPoPNonceProvider nonces) {
-    this(accessToken, binding, nonces, new DPoPProofFactory());
+    this(accessToken, binding, nonces, new DPoPProofFactory(), DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates the interceptor with an observer.
+   *
+   * @param accessToken the DPoP-bound access token
+   * @param binding the key the token is bound to
+   * @param nonces the source of nonces
+   * @param observer told when a nonce is obtained or a retry is rejected
+   * @throws IllegalArgumentException if any argument is missing
+   */
+  public DPoPClientHttpRequestInterceptor(
+      String accessToken, DPoPBinding binding, DPoPNonceProvider nonces, DPoPObserver observer) {
+    this(accessToken, binding, nonces, new DPoPProofFactory(), observer);
   }
 
   /**
@@ -84,13 +101,33 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
       DPoPBinding binding,
       DPoPNonceProvider nonces,
       DPoPProofFactory proofFactory) {
+    this(accessToken, binding, nonces, proofFactory, DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates the interceptor with the given proof factory and an observer.
+   *
+   * @param accessToken the DPoP-bound access token
+   * @param binding the key the token is bound to
+   * @param nonces the source of nonces
+   * @param proofFactory builds the proofs
+   * @param observer told when a nonce is obtained or a retry is rejected
+   * @throws IllegalArgumentException if any argument is missing
+   */
+  public DPoPClientHttpRequestInterceptor(
+      String accessToken,
+      DPoPBinding binding,
+      DPoPNonceProvider nonces,
+      DPoPProofFactory proofFactory,
+      DPoPObserver observer) {
     if (accessToken == null || accessToken.isBlank()) {
       throw new IllegalArgumentException("An access token is required");
     }
-    if (binding == null || nonces == null || proofFactory == null) {
+    if (binding == null || nonces == null || proofFactory == null || observer == null) {
       throw new IllegalArgumentException(
-          "A binding, a nonce provider and a proof factory are required");
+          "A binding, a nonce provider, a proof factory and an observer are required");
     }
+    this.observer = DPoPObserver.guarded(observer);
     this.accessToken = accessToken;
     this.binding = binding;
     this.nonces = nonces;
@@ -132,7 +169,11 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
     }
     buffered.close();
     sign(request, refresh(uri));
-    return execution.execute(request, body);
+    ClientHttpResponse retry = execution.execute(request, body);
+    if (retry.getStatusCode().value() == 401) {
+      observer.failure(DPoPObserver.DPoPFailure.REJECTED_AFTER_RETRY);
+    }
+    return retry;
   }
 
   /**
@@ -144,7 +185,9 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
    */
   private String refresh(URI uri) {
     try {
-      return nonces.refresh(uri, binding);
+      String nonce = nonces.refresh(uri, binding);
+      observer.restNonceRefreshed(DPoPNonceStore.originOf(uri));
+      return nonce;
     } catch (IllegalStateException e) {
       throw new DPoPException("Could not obtain a DPoP nonce for " + DPoPNonceStore.originOf(uri));
     }

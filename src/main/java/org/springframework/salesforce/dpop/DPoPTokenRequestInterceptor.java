@@ -50,6 +50,9 @@ public class DPoPTokenRequestInterceptor implements ClientHttpRequestInterceptor
   /** Builds the proofs. */
   private final DPoPProofFactory proofFactory;
 
+  /** Told when a nonce challenge is answered. */
+  private final DPoPObserver observer;
+
   /**
    * Creates the interceptor.
    *
@@ -58,7 +61,20 @@ public class DPoPTokenRequestInterceptor implements ClientHttpRequestInterceptor
    * @throws IllegalArgumentException if any argument is missing
    */
   public DPoPTokenRequestInterceptor(DPoPBinding binding, DPoPNonceStore nonces) {
-    this(binding, nonces, new DPoPProofFactory());
+    this(binding, nonces, new DPoPProofFactory(), DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates the interceptor with an observer.
+   *
+   * @param binding the key to sign with
+   * @param nonces where nonces are kept
+   * @param observer told when a nonce challenge is answered
+   * @throws IllegalArgumentException if any argument is missing
+   */
+  public DPoPTokenRequestInterceptor(
+      DPoPBinding binding, DPoPNonceStore nonces, DPoPObserver observer) {
+    this(binding, nonces, new DPoPProofFactory(), observer);
   }
 
   /**
@@ -71,10 +87,28 @@ public class DPoPTokenRequestInterceptor implements ClientHttpRequestInterceptor
    */
   public DPoPTokenRequestInterceptor(
       DPoPBinding binding, DPoPNonceStore nonces, DPoPProofFactory proofFactory) {
-    if (binding == null || nonces == null || proofFactory == null) {
+    this(binding, nonces, proofFactory, DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates the interceptor with the given proof factory and an observer.
+   *
+   * @param binding the key to sign with
+   * @param nonces where nonces are kept
+   * @param proofFactory builds the proofs
+   * @param observer told when a nonce challenge is answered
+   * @throws IllegalArgumentException if any argument is missing
+   */
+  public DPoPTokenRequestInterceptor(
+      DPoPBinding binding,
+      DPoPNonceStore nonces,
+      DPoPProofFactory proofFactory,
+      DPoPObserver observer) {
+    if (binding == null || nonces == null || proofFactory == null || observer == null) {
       throw new IllegalArgumentException(
-          "A binding, a nonce store and a proof factory are required");
+          "A binding, a nonce store, a proof factory and an observer are required");
     }
+    this.observer = DPoPObserver.guarded(observer);
     this.binding = binding;
     this.nonces = nonces;
     this.proofFactory = proofFactory;
@@ -111,6 +145,7 @@ public class DPoPTokenRequestInterceptor implements ClientHttpRequestInterceptor
       return buffered;
     }
     buffered.close();
+    observer.nonceChallenge(origin);
     sign(request, nonce);
     ClientHttpResponse retry = execution.execute(request, body);
     remember(origin, thumbprint, retry.getHeaders());

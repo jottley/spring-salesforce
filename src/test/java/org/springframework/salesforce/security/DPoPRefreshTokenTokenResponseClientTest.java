@@ -38,6 +38,7 @@ import org.springframework.salesforce.api.Salesforce;
 import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.salesforce.dpop.InMemoryDPoPNonceStore;
 import org.springframework.security.oauth2.client.InMemoryOAuth2AuthorizedClientService;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
@@ -172,6 +173,93 @@ public class DPoPRefreshTokenTokenResponseClientTest {
     assertEquals(binding.publicJwk().get("x"), part(proofs.get(1), 0).get("jwk").get("x").asText());
     assertEquals(binding.thumbprint(), tokenBindings.find("rt2").thumbprint());
     assertNull(tokenBindings.find("rt1"));
+  }
+
+  private final List<String> seen = new ArrayList<>();
+
+  private DPoPObserver recorder() {
+    return new DPoPObserver() {
+      @Override
+      public void nonceChallenge(String origin) {
+        seen.add("nonceChallenge");
+      }
+
+      @Override
+      public void tokenRefreshed() {
+        seen.add("tokenRefreshed");
+      }
+
+      @Override
+      public void bindingMissing() {
+        seen.add("bindingMissing");
+      }
+
+      @Override
+      public void reauthorizationRequired() {
+        seen.add("reauthorizationRequired");
+      }
+
+      @Override
+      public void failure(DPoPFailure kind) {
+        seen.add("failure:" + kind);
+      }
+    };
+  }
+
+  private DPoPRefreshTokenTokenResponseClient observed() {
+    return new DPoPRefreshTokenTokenResponseClient(
+        tokenBindings,
+        nonces,
+        builder -> builder.requestFactory(template.getRequestFactory()),
+        recorder());
+  }
+
+  @Test
+  public void aRefreshIsReported() {
+    expectChallenge("n1");
+    expectToken("DPoP", ",\"refresh_token\":\"rt2\"");
+    observed().getTokenResponse(grant("rt1"));
+    assertEquals(List.of("nonceChallenge", "tokenRefreshed"), seen);
+  }
+
+  @Test
+  public void aMissingKeyIsReported() {
+    assertThrows(DPoPException.class, () -> observed().getTokenResponse(grant("other")));
+    assertEquals(List.of("bindingMissing"), seen);
+  }
+
+  @Test
+  public void aDeadGrantIsReportedButAnIpRestrictionIsNot() {
+    expectError("invalid_grant", "IP restricted or invalid login hours");
+    assertThrows(
+        OAuth2AuthorizationException.class, () -> observed().getTokenResponse(grant("rt1")));
+    assertEquals(List.of(), seen);
+    server.reset();
+    expectError("invalid_grant", "expired access/refresh token");
+    assertThrows(
+        OAuth2AuthorizationException.class, () -> observed().getTokenResponse(grant("rt1")));
+    assertEquals(List.of("reauthorizationRequired"), seen);
+  }
+
+  @Test
+  public void aBearerResponseIsReported() {
+    expectChallenge("n1");
+    expectToken("Bearer", ",\"refresh_token\":\"rt2\"");
+    assertThrows(DPoPException.class, () -> observed().getTokenResponse(grant("rt1")));
+    assertEquals(List.of("nonceChallenge", "failure:NOT_A_DPOP_TOKEN"), seen);
+  }
+
+  @Test
+  public void aUserApiReportsAMissingKeyAndABearerToken() {
+    SalesforceDPoP dpop =
+        new SalesforceDPoP(new InMemoryDPoPBindings(), nonces, builder -> {}, recorder());
+    assertThrows(
+        DPoPException.class,
+        () -> dpop.userApi(authorized("unknown", OAuth2AccessToken.TokenType.DPOP), tokenBindings));
+    assertThrows(
+        DPoPException.class,
+        () -> dpop.userApi(authorized("rt1", OAuth2AccessToken.TokenType.BEARER), tokenBindings));
+    assertEquals(List.of("bindingMissing", "failure:NOT_A_DPOP_TOKEN"), seen);
   }
 
   @Test

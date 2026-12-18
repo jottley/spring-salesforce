@@ -22,6 +22,7 @@ import org.springframework.http.converter.FormHttpMessageConverter;
 import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.salesforce.dpop.DPoPTokenRequestInterceptor;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AccessTokenResponseClient;
 import org.springframework.security.oauth2.client.endpoint.OAuth2RefreshTokenGrantRequest;
@@ -68,6 +69,9 @@ public class DPoPRefreshTokenTokenResponseClient
   /** Adjusts the {@link RestClient} that sends the token requests. */
   private final Consumer<RestClient.Builder> customizer;
 
+  /** Told about nonce challenges, refreshes and refused tokens. */
+  private final DPoPObserver observer;
+
   /** The lock of each refresh token in use, by digest. */
   private final Map<String, Entry> locks = new HashMap<>();
 
@@ -109,13 +113,32 @@ public class DPoPRefreshTokenTokenResponseClient
       DPoPTokenBindings tokenBindings,
       DPoPNonceStore nonces,
       Consumer<RestClient.Builder> customizer) {
-    if (tokenBindings == null || nonces == null || customizer == null) {
+    this(tokenBindings, nonces, customizer, DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates the client with a customizer and an observer.
+   *
+   * @param tokenBindings where the key of each refresh token is recorded
+   * @param nonces where nonces are kept
+   * @param customizer applied to the builder after the converters, error handler and DPoP
+   *     interceptor are set
+   * @param observer told about nonce challenges, refreshes and refused tokens
+   * @throws IllegalArgumentException if an argument is missing
+   */
+  public DPoPRefreshTokenTokenResponseClient(
+      DPoPTokenBindings tokenBindings,
+      DPoPNonceStore nonces,
+      Consumer<RestClient.Builder> customizer,
+      DPoPObserver observer) {
+    if (tokenBindings == null || nonces == null || customizer == null || observer == null) {
       throw new IllegalArgumentException(
-          "Token bindings, a nonce store and a customizer are required");
+          "Token bindings, a nonce store, a customizer and an observer are required");
     }
     this.tokenBindings = tokenBindings;
     this.nonces = nonces;
     this.customizer = customizer;
+    this.observer = DPoPObserver.guarded(observer);
   }
 
   /**
@@ -137,6 +160,7 @@ public class DPoPRefreshTokenTokenResponseClient
     try {
       DPoPBinding binding = tokenBindings.find(refreshToken);
       if (binding == null) {
+        observer.bindingMissing();
         throw new DPoPException(
             "No DPoP key is recorded for this refresh token. It may already have been rotated or"
                 + " revoked; the user must log in again.");
@@ -158,7 +182,8 @@ public class DPoPRefreshTokenTokenResponseClient
    */
   private OAuth2AccessTokenResponse refresh(
       OAuth2RefreshTokenGrantRequest grantRequest, String refreshToken, DPoPBinding binding) {
-    ClientHttpRequestInterceptor interceptor = new DPoPTokenRequestInterceptor(binding, nonces);
+    ClientHttpRequestInterceptor interceptor =
+        new DPoPTokenRequestInterceptor(binding, nonces, observer);
     RestClient.Builder builder =
         RestClient.builder()
             .configureMessageConverters(
@@ -178,16 +203,19 @@ public class DPoPRefreshTokenTokenResponseClient
     } catch (OAuth2AuthorizationException e) {
       if (isDeadGrant(e)) {
         tokenBindings.remove(refreshToken);
+        observer.reauthorizationRequired();
       }
       throw e;
     }
     OAuth2AccessToken.TokenType type = response.getAccessToken().getTokenType();
     if (!OAuth2AccessToken.TokenType.DPOP.equals(type)) {
+      observer.failure(DPoPObserver.DPoPFailure.NOT_A_DPOP_TOKEN);
       throw new DPoPException(
           "A DPoP proof was sent but the token response has token type "
               + type.getValue()
               + ", not DPoP. The token was not accepted.");
     }
+    observer.tokenRefreshed();
     OAuth2RefreshToken rotated = response.getRefreshToken();
     if (rotated != null && !rotated.getTokenValue().equals(refreshToken)) {
       tokenBindings.save(rotated.getTokenValue(), binding);

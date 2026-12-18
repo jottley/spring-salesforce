@@ -38,6 +38,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.salesforce.dpop.InMemoryDPoPNonceStore;
 import org.springframework.security.oauth2.client.endpoint.OAuth2AuthorizationCodeGrantRequest;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
@@ -183,6 +184,50 @@ public class DPoPAuthorizationCodeTokenResponseClientTest {
     expectToken("Bearer");
     assertThrows(DPoPException.class, () -> client.getTokenResponse(grant(true)));
     assertNull(tokenBindings.find("rt1"));
+  }
+
+  @Test
+  public void aNonceChallengeAndARefusedTokenAreReported() {
+    List<String> seen = new ArrayList<>();
+    DPoPObserver recorder =
+        new DPoPObserver() {
+          @Override
+          public void nonceChallenge(String origin) {
+            seen.add("nonceChallenge");
+          }
+
+          @Override
+          public void failure(DPoPFailure kind) {
+            seen.add("failure:" + kind);
+          }
+        };
+    RestTemplate other = new RestTemplate();
+    MockRestServiceServer otherServer = MockRestServiceServer.bindTo(other).build();
+    DPoPAuthorizationCodeTokenResponseClient observed =
+        new DPoPAuthorizationCodeTokenResponseClient(
+            tokenBindings,
+            nonces,
+            builder -> builder.requestFactory(other.getRequestFactory()),
+            recorder);
+    HttpHeaders headers = new HttpHeaders();
+    headers.set("DPoP-Nonce", "n1");
+    otherServer
+        .expect(requestTo(TOKEN_URL))
+        .andRespond(
+            withStatus(HttpStatus.BAD_REQUEST)
+                .headers(headers)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"error\":\"use_dpop_nonce\"}"));
+    otherServer
+        .expect(requestTo(TOKEN_URL))
+        .andRespond(
+            withSuccess(
+                "{\"access_token\":\"at\",\"token_type\":\"Bearer\",\"scope\":\"api\"}",
+                MediaType.APPLICATION_JSON));
+
+    assertThrows(DPoPException.class, () -> observed.getTokenResponse(grant(true)));
+
+    assertEquals(List.of("nonceChallenge", "failure:NOT_A_DPOP_TOKEN"), seen);
   }
 
   @Test

@@ -24,6 +24,7 @@ import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPNonceProvider;
 import org.springframework.salesforce.dpop.DPoPNonceStore;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.salesforce.dpop.DPoPProofFactory;
 import org.springframework.salesforce.dpop.DPoPTokenRequestInterceptor;
 import org.springframework.salesforce.dpop.InMemoryDPoPNonceStore;
@@ -87,6 +88,9 @@ public class SalesforceOAuth2Client {
 
   /** The nonce provider handed out by {@link #dpopNonceProvider()}, created on first use. */
   private CachingDPoPNonceProvider nonceProvider;
+
+  /** Told what happens in the DPoP code; ignores everything until one is set. */
+  private volatile DPoPObserver dpopObserver = DPoPObserver.NONE;
 
   /**
    * Creates a client for the given endpoints.
@@ -580,7 +584,9 @@ public class SalesforceOAuth2Client {
    */
   private RestTemplate dpopTemplate(DPoPBinding binding) {
     RestTemplate dpopTemplate = new RestTemplate(restTemplate.getRequestFactory());
-    dpopTemplate.getInterceptors().add(new DPoPTokenRequestInterceptor(binding, nonceStore));
+    dpopTemplate
+        .getInterceptors()
+        .add(new DPoPTokenRequestInterceptor(binding, nonceStore, dpopObserver));
     return dpopTemplate;
   }
 
@@ -660,6 +666,28 @@ public class SalesforceOAuth2Client {
     }
 
     return accessGrant;
+  }
+
+  /**
+   * Sets the observer told what happens in the DPoP code of this client: nonce challenges on the
+   * token endpoint, and, for the {@code Salesforce} objects and the {@link DPoPRefreshCoordinator}
+   * made from it, REST nonce refreshes, refreshes and re-authorizations. The observer is called on
+   * the working thread, must not throw (an exception is caught and logged at debug level) and never
+   * receives a token, key, proof or nonce.
+   *
+   * @param observer the observer, or {@code null} for none
+   */
+  public void setDPoPObserver(DPoPObserver observer) {
+    this.dpopObserver = DPoPObserver.guarded(observer);
+  }
+
+  /**
+   * Returns the observer set with {@link #setDPoPObserver(DPoPObserver)}.
+   *
+   * @return the observer, never {@code null}
+   */
+  public DPoPObserver dpopObserver() {
+    return dpopObserver;
   }
 
   /**

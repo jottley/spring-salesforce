@@ -42,6 +42,7 @@ import org.springframework.salesforce.api.impl.json.SalesforceModule;
 import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPClientHttpRequestInterceptor;
 import org.springframework.salesforce.dpop.DPoPNonceProvider;
+import org.springframework.salesforce.dpop.DPoPObserver;
 import org.springframework.web.client.RestTemplate;
 
 /**
@@ -80,6 +81,9 @@ public class SalesforceTemplate implements Salesforce {
 
   /** Supplies DPoP nonces, or {@code null} when {@link #dpopBinding} is {@code null}. */
   private final DPoPNonceProvider dpopNonces;
+
+  /** Told what happens in the DPoP code of this template. */
+  private final DPoPObserver dpopObserver;
 
   /**
    * Jackson mapper with the {@code SalesforceModule} registered, shared by the converter and the
@@ -125,6 +129,7 @@ public class SalesforceTemplate implements Salesforce {
     this.accessToken = null;
     this.dpopBinding = null;
     this.dpopNonces = null;
+    this.dpopObserver = DPoPObserver.NONE;
     initializeRestTemplate();
     initialize();
   }
@@ -138,6 +143,7 @@ public class SalesforceTemplate implements Salesforce {
     this.accessToken = accessToken;
     this.dpopBinding = null;
     this.dpopNonces = null;
+    this.dpopObserver = DPoPObserver.NONE;
     initializeRestTemplate();
     initialize();
   }
@@ -153,6 +159,7 @@ public class SalesforceTemplate implements Salesforce {
     this.instanceUrl = instanceUrl;
     this.dpopBinding = null;
     this.dpopNonces = null;
+    this.dpopObserver = DPoPObserver.NONE;
     initializeRestTemplate();
     initialize();
   }
@@ -170,14 +177,39 @@ public class SalesforceTemplate implements Salesforce {
    */
   public SalesforceTemplate(
       String accessToken, String instanceUrl, DPoPBinding binding, DPoPNonceProvider nonces) {
-    if (accessToken == null || accessToken.isBlank() || binding == null || nonces == null) {
+    this(accessToken, instanceUrl, binding, nonces, DPoPObserver.NONE);
+  }
+
+  /**
+   * Creates a template for a DPoP-bound access token, with an observer told about nonce refreshes
+   * and rejected retries.
+   *
+   * @param accessToken the DPoP-bound access token
+   * @param instanceUrl the instance URL, which must be a My Domain URL for DPoP
+   * @param binding the key the token is bound to
+   * @param nonces the source of DPoP nonces
+   * @param observer told what happens in the DPoP code
+   * @throws IllegalArgumentException if the token, binding, nonce provider or observer is missing
+   */
+  public SalesforceTemplate(
+      String accessToken,
+      String instanceUrl,
+      DPoPBinding binding,
+      DPoPNonceProvider nonces,
+      DPoPObserver observer) {
+    if (accessToken == null
+        || accessToken.isBlank()
+        || binding == null
+        || nonces == null
+        || observer == null) {
       throw new IllegalArgumentException(
-          "An access token, a DPoP binding and a nonce provider are required");
+          "An access token, a DPoP binding, a nonce provider and an observer are required");
     }
     this.accessToken = accessToken;
     this.instanceUrl = instanceUrl;
     this.dpopBinding = binding;
     this.dpopNonces = nonces;
+    this.dpopObserver = observer;
     initializeRestTemplate();
     initialize();
   }
@@ -207,7 +239,8 @@ public class SalesforceTemplate implements Salesforce {
       List<ClientHttpRequestInterceptor> interceptors = new ArrayList<>();
       if (dpopBinding != null) {
         interceptors.add(
-            new DPoPClientHttpRequestInterceptor(accessToken, dpopBinding, dpopNonces));
+            new DPoPClientHttpRequestInterceptor(
+                accessToken, dpopBinding, dpopNonces, dpopObserver));
       } else {
         interceptors.add(
             (request, body, execution) -> {
