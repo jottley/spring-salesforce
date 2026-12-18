@@ -25,6 +25,7 @@ import org.springframework.salesforce.dpop.CachingDPoPNonceProvider;
 import org.springframework.salesforce.dpop.DPoPBinding;
 import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPNonceProbe;
+import org.springframework.salesforce.dpop.DPoPNonceProvider;
 import org.springframework.salesforce.dpop.DPoPNonceStore;
 import org.springframework.salesforce.dpop.DPoPProofFactory;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
@@ -178,6 +179,23 @@ public class SalesforceDPoP {
           "No DPoP key is recorded for the client's refresh token; the user must log in again.");
     }
     return build(client, instanceUrl, binding);
+  }
+
+  /**
+   * Returns the nonce provider of a registration, for signing requests that do not go through a
+   * {@link Salesforce}, for example fetching a profile photo. It reuses the nonce the token
+   * endpoint issued and obtains a new one when it is unknown or stale.
+   *
+   * @param registration the registration whose token endpoint issues the nonces
+   * @return the provider, shared with the {@code Salesforce} objects built for the registration
+   * @throws IllegalArgumentException if the registration is missing
+   */
+  public DPoPNonceProvider nonceProvider(ClientRegistration registration) {
+    if (registration == null) {
+      throw new IllegalArgumentException("A registration is required");
+    }
+    return providers.computeIfAbsent(
+        registration.getRegistrationId(), key -> newProvider(registration));
   }
 
   /**

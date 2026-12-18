@@ -336,6 +336,13 @@ public class DPoPRefreshTokenTokenResponseClientTest {
   }
 
   @Test
+  public void theNonceProviderOfARegistrationIsShared() {
+    SalesforceDPoP dpop = new SalesforceDPoP(new InMemoryDPoPBindings(), nonces);
+    assertEquals(dpop.nonceProvider(registration()), dpop.nonceProvider(registration()));
+    assertThrows(IllegalArgumentException.class, () -> dpop.nonceProvider(null));
+  }
+
+  @Test
   public void aUserApiFailsClosed() {
     SalesforceDPoP dpop = new SalesforceDPoP(new InMemoryDPoPBindings(), nonces);
     assertThrows(
