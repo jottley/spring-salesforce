@@ -84,7 +84,7 @@ No conversion helper is planned because none is possible.
 
 1. (done, inconclusive) Experiments 3, 4 and 7 with made-up tokens: Salesforce answers `unknown_error: retry your request` to any random string, whatever the proof, nonce, secret or host, so they are repeated in step 5 with a well-formed but altered real refresh token. Recorded in `spike/FINDINGS.md`. The nonce probe stays `client_credentials`; the bogus-token probe (step 4) and the gateway guard wait for the step 5 result.
 2. (done) `DPoPObserver` (with `all` and `guarded`, and `DPoPFailure`), wired into the token and REST interceptors, the native client (`setDPoPObserver`), the coordinator, the three Spring token clients, `SalesforceDPoP` and `SalesforceTemplate`; tests 1 and 3 (the parallel stale-nonce test also checks that no proof is sent twice).
-3. No-secrets sweep and debug logging, test 2.
+3. No-secrets sweep and debug logging, test 2. Done: `DPoPNoSecretsTest` drives every flow with planted values. It also found that logging was a no-op in this build (httpclient5 pulls slf4j-api 1.7, which Logback 1.5 cannot bind to); the pom now manages slf4j-api to 2.0.17. Consumers resolve their own slf4j-api.
 4. Gateway guard and bogus-token probe, tests 4 and 6, depending on 1.
 5. Experiments 1, 2, 5 (need a DPoP session) and 6 (needs the throwaway app); legacy Bearer message, test 5.
 6. Docs and moving the working notes.

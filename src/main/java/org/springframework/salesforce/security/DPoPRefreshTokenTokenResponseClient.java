@@ -17,6 +17,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.http.converter.FormHttpMessageConverter;
 import org.springframework.salesforce.dpop.DPoPBinding;
@@ -56,6 +58,10 @@ import org.springframework.web.client.RestClient;
  */
 public class DPoPRefreshTokenTokenResponseClient
     implements OAuth2AccessTokenResponseClient<OAuth2RefreshTokenGrantRequest> {
+
+  /** Logs events at debug level, never a token, key, proof or nonce. */
+  private static final Logger log =
+      LoggerFactory.getLogger(DPoPRefreshTokenTokenResponseClient.class);
 
   /** The description Salesforce gives for an {@code invalid_grant} that is not a dead token. */
   private static final String IP_RESTRICTED = "IP restricted or invalid login hours";
@@ -160,6 +166,7 @@ public class DPoPRefreshTokenTokenResponseClient
     try {
       DPoPBinding binding = tokenBindings.find(refreshToken);
       if (binding == null) {
+        log.debug("No DPoP key is recorded for the refresh token; nothing was sent");
         observer.bindingMissing();
         throw new DPoPException(
             "No DPoP key is recorded for this refresh token. It may already have been rotated or"
@@ -203,6 +210,7 @@ public class DPoPRefreshTokenTokenResponseClient
     } catch (OAuth2AuthorizationException e) {
       if (isDeadGrant(e)) {
         tokenBindings.remove(refreshToken);
+        log.debug("The refresh token no longer works; its key was forgotten");
         observer.reauthorizationRequired();
       }
       throw e;

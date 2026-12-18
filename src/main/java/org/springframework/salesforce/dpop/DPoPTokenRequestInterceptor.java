@@ -16,6 +16,8 @@ package org.springframework.salesforce.dpop;
 import java.io.IOException;
 import java.net.URI;
 import org.jspecify.annotations.NonNull;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.client.ClientHttpRequestExecution;
@@ -34,6 +36,9 @@ import org.springframework.http.client.ClientHttpResponse;
  * @author Jared Ottley
  */
 public class DPoPTokenRequestInterceptor implements ClientHttpRequestInterceptor {
+
+  /** Logs events at debug level, never a token, key, proof or nonce. */
+  private static final Logger log = LoggerFactory.getLogger(DPoPTokenRequestInterceptor.class);
 
   /** Name of the request header that carries the DPoP proof. */
   private static final String DPOP_HEADER = "DPoP";
@@ -145,6 +150,7 @@ public class DPoPTokenRequestInterceptor implements ClientHttpRequestInterceptor
       return buffered;
     }
     buffered.close();
+    log.debug("Token endpoint {} asked for a DPoP nonce; sending the request again", origin);
     observer.nonceChallenge(origin);
     sign(request, nonce);
     ClientHttpResponse retry = execution.execute(request, body);

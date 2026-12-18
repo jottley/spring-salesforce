@@ -16,6 +16,8 @@ package org.springframework.salesforce.dpop;
 import java.io.IOException;
 import java.net.URI;
 import org.jspecify.annotations.NonNull;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpRequest;
 import org.springframework.http.client.ClientHttpRequestExecution;
@@ -38,6 +40,9 @@ import org.springframework.http.client.ClientHttpResponse;
  * @author Jared Ottley
  */
 public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterceptor {
+
+  /** Logs events at debug level, never a token, key, proof or nonce. */
+  private static final Logger log = LoggerFactory.getLogger(DPoPClientHttpRequestInterceptor.class);
 
   /** Name of the request header that carries the DPoP proof. */
   private static final String DPOP_HEADER = "DPoP";
@@ -171,6 +176,7 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
     sign(request, refresh(uri));
     ClientHttpResponse retry = execution.execute(request, body);
     if (retry.getStatusCode().value() == 401) {
+      log.debug("The request was rejected again after a new DPoP nonce");
       observer.failure(DPoPObserver.DPoPFailure.REJECTED_AFTER_RETRY);
     }
     return retry;
@@ -186,6 +192,7 @@ public class DPoPClientHttpRequestInterceptor implements ClientHttpRequestInterc
   private String refresh(URI uri) {
     try {
       String nonce = nonces.refresh(uri, binding);
+      log.debug("Obtained a new DPoP nonce for {}", DPoPNonceStore.originOf(uri));
       observer.restNonceRefreshed(DPoPNonceStore.originOf(uri));
       return nonce;
     } catch (IllegalStateException e) {

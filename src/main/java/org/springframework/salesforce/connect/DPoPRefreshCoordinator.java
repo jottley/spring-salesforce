@@ -18,6 +18,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.salesforce.connect.DPoPRefreshStore.Credential;
 import org.springframework.salesforce.dpop.DPoPException;
 import org.springframework.salesforce.dpop.DPoPObserver;
@@ -37,6 +39,9 @@ import org.springframework.web.client.HttpClientErrorException;
  * @author Jared Ottley
  */
 public class DPoPRefreshCoordinator {
+
+  /** Logs events at debug level, never a token, key, proof or nonce. */
+  private static final Logger log = LoggerFactory.getLogger(DPoPRefreshCoordinator.class);
 
   /** Parses error bodies. */
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -98,6 +103,7 @@ public class DPoPRefreshCoordinator {
     try {
       Credential credential = store.load(key);
       if (credential == null) {
+        log.debug("No DPoP credential is stored for the key");
         client.dpopObserver().bindingMissing();
         throw new DPoPException("No DPoP credential is stored for this key");
       }
@@ -109,6 +115,7 @@ public class DPoPRefreshCoordinator {
           throw e;
         }
         store.invalidate(key);
+        log.debug("The refresh token no longer works; the credential was invalidated");
         client.dpopObserver().reauthorizationRequired();
         throw new DPoPReauthorizationRequiredException(
             "The refresh token no longer works (expired, revoked or reused after rotation: "
@@ -126,6 +133,7 @@ public class DPoPRefreshCoordinator {
       try {
         store.save(key, updated);
       } catch (RuntimeException e) {
+        log.debug("The rotated refresh token could not be saved: {}", e.getClass().getName());
         client.dpopObserver().failure(DPoPObserver.DPoPFailure.ROTATED_TOKEN_NOT_PERSISTED);
         throw new RotatedTokenNotPersistedException(grant, e);
       }

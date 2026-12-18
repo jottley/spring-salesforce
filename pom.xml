@@ -39,6 +39,17 @@
 		<google-java-format.version>1.28.0</google-java-format.version>
 	</properties>
 
+	<dependencyManagement>
+		<dependencies>
+			<!-- httpclient5 pulls slf4j-api 1.7, which Logback 1.5 cannot bind to: logging silently becomes a no-op -->
+			<dependency>
+				<groupId>org.slf4j</groupId>
+				<artifactId>slf4j-api</artifactId>
+				<version>2.0.17</version>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
+
 	<dependencies>
 		<!-- Core Dependencies -->
 		<dependency>
